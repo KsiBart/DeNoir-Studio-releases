@@ -1,0 +1,45 @@
+[project]
+name = "atelier"
+version = "0.8.0"
+description = "Local, open-source studio for images, video and face swap on Apple Silicon."
+readme = "README.md"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE.md", "NOTICE.md"]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    # server + window
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pywebview>=5.3",
+    "psutil>=6.0",
+    "pillow>=11.0",
+    "huggingface_hub>=0.30",
+    # image engine (MLX, native Apple Silicon)
+    "mflux==0.24.0",
+    # video engine (PyTorch + Metal)
+    "torch>=2.9",
+    "torchvision",  # LTX-2.5's Gemma processor needs it
+    "diffusers==0.43.0",
+    "transformers>=4.57",
+    "accelerate>=1.10",
+    "sentencepiece",
+    "av>=14",  # video encoding for LTX
+    "mcp>=1.20",
+]
+
+[project.scripts]
+atelier = "atelier.app:main"
+atelier-mcp = "atelier.mcp_server:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.28"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["atelier"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
