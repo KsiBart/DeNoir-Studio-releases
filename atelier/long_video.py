@@ -1,14 +1,17 @@
 """Long video (owner, 2026-12-06): a video longer than the model's longest single clip (Model.clip_seconds) is ONE job
 of joined clips that should read as one continuous shot (docs/LONG_VIDEO.md). Each clip after the first opens on the
-previous clip's last second (engines.overlap frames, and its sound) and also sees the video's first picture (the
-start image, else clip 1's first frame: params.anchor), with the same seed and shape and a built-in continuation
-prompt beside the user's (clip_prompt; the user's prompt is never changed). The join drops that repeated
+previous clip's last second (engines.overlap frames, and its sound) and also sees the faces in the video's first
+picture (the start image, else clip 1's first frame: params.anchor), with a seed of its own, the same shape and a
+built-in continuation prompt beside the user's (clip_prompt; the user's prompt is never changed). The join drops that repeated
 second, matches the sound's level and crossfades it, so a join never clicks, and eases later clips' colour and
 loudness back towards clip 1's (grade, level).
 
 params.frames is the whole length (frames - 1 = seconds × fps); the job records params.segments (how many clips).
 Stop, or a clip that fails, keeps the clips already finished as the result, with params.long_note saying so
 ("Stopped · 30 s kept (2 of 4 clips)"), params.kept_clips (2) and params.duration (the kept length).
+params.rest_of (a stopped long video's job id: "Make the rest") makes the missing part as a video of its own that goes
+on from the kept one: its first clip opens on the kept video's last second (dropped again at the end) and sees the
+faces of that video's first picture, as clip 2 would have. From the last frame alone a train drove backwards.
 Memory: each clip is an ordinary engine run, so the queue checks memory per clip (memory.need), never for the length.
 """
 
@@ -71,30 +74,93 @@ def plan(frames: int, fps: float, clip_seconds: float) -> list[int]:
 
 
 def is_long(model, params: dict) -> bool:
+    if params.get("rest_of"):  # even one clip: it opens on the kept video's last second, which run() hands over
+        return True
     # unconditioned: a single clip carries no tail, so on 16 GB 6-11 s stays one clip (run() then joins clip_cap clips)
     return bool(model.clip_seconds) and len(plan(int(params.get("frames") or 0), float(params.get("fps") or 24), clip_cap(model, later=False))) > 1
 
 
-def run(job, model, params: dict, clip, progress) -> list[Path]:
+def kept_video(jobs: dict, job_id: str) -> tuple[Path, Path, str | None]:
+    """What the rest of a stopped long video goes on from (params.rest_of): (the kept video, the video its first picture
+    is in, that video's start image or None). A rest that was stopped too leads back to the first video."""
+    def video(i):
+        src = jobs.get(i)
+        path = config.OUTPUTS / src.outputs[0] if src and src.outputs else None
+        return path if path and path.is_file() else None
+
+    if not (path := video(job_id)):
+        raise RuntimeError("The video this one goes on from is no longer here.")
+    while video(before := jobs[job_id].params.get("rest_of")):
+        job_id = before
+    return path, video(job_id), jobs[job_id].params.get("image")
+
+
+def last_frames(video: Path, n: int):
+    """The last n frames of a video [n, h, w, 3] uint8."""
+    import collections
+
+    import av
+    import numpy as np
+
+    with av.open(str(video)) as c:
+        stream = c.streams.video[0]
+        if stream.duration and (start := stream.duration * stream.time_base - n / stream.average_rate - 1) > 0:
+            c.seek(int(start / stream.time_base), stream=stream, backward=True)  # never decoded from its start
+        return np.stack([f.to_ndarray(format="rgb24") for f in collections.deque(c.decode(stream), maxlen=n)])
+
+
+def rest_plan(frames: int, fps: float, clip_seconds: float) -> list[int]:
+    """plan() for the rest of a stopped video: its first clip repeats the kept video's last second too."""
+    return plan((frames + engines.overlap(fps) - 1) // 8 * 8 + 1, fps, clip_seconds)
+
+
+def run(job, model, params: dict, clip, progress, kept_from=None) -> list[Path]:
     """Make the clips with `clip(params, progress) -> [paths]` (one engine run each) and join them. Notes go on
-    job.params; `params` is what the engine reads (the job's own, or an avatar job's copy)."""
+    job.params; `params` is what the engine reads (the job's own, or an avatar job's copy). `kept_from`: kept_video()'s
+    answer for a job with params.rest_of."""
     from .jobs import Cancelled, friendly_error  # jobs imports this module
 
     fps = float(params.get("fps") or model.defaults.get("fps", 24))
-    lengths = plan(int(params["frames"]), fps, clip_cap(model))
-    n = len(lengths)
+    lengths = (rest_plan if kept_from else plan)(int(params["frames"]), fps, clip_cap(model))
+    n, skip = len(lengths), engines.overlap(fps) if kept_from else 0  # skip: the kept video's second, repeated at the start
+    shown = [lengths[0] - skip, *lengths[1:]]  # what of each clip counts for the length
     seed = int(params["seed"]) if params.get("seed") not in (None, "", -1) else random.randrange(2**31)
-    job.params["seed"] = params["seed"] = seed  # every clip the same: the scene keeps its look
+    job.params["seed"] = params["seed"] = seed  # clip 1's; clip i's is seed + i, so a re-run makes the same video
     job.params["segments"] = n
     tail, anchor, parts, note = None, params.get("image"), [], None
     made = None  # the anchor this job made (text to video): deleted at the end
+
+    def anchor_from(video):
+        nonlocal made, anchor
+        from . import posters
+
+        name = f".{uuid.uuid4().hex[:12]}.png"
+        try:
+            posters.frame(video, 0).save(config.UPLOADS / name)
+            made = anchor = name
+        except Exception:  # noqa: BLE001 - the anchor only helps the likeness: the clips still continue from the tail
+            from .crashlog import log
+
+            log.warning("job %s: no anchor frame, going on without it", job.id, exc_info=True)
+            (config.UPLOADS / name).unlink(missing_ok=True)
+
     try:
+        if kept_from:
+            import numpy as np
+
+            video, first, image = kept_from
+            tail = config.UPLOADS / f".{uuid.uuid4().hex[:12]}.npz"  # the picture only: LTX's sound latents were not kept
+            np.savez(tail, frames=last_frames(video, skip))
+            anchor = image if image and (config.UPLOADS / image).is_file() else None
+            if not anchor:
+                anchor_from(first)
         for i, frames in enumerate(lengths):
             def prog(f, stage="", i=i):
-                progress((i + f) / n * 0.97, f"Clip {i + 1} of {n}{' · ' + stage if stage else ''}")
+                progress((i + f) / n * 0.97, " · ".join(t for t in (f"Clip {i + 1} of {n}" if n > 1 else "", stage) if t))
             p = {k: v for k, v in params.items() if k not in ("shape", "tail")} | {
-                "frames": frames, "seed": seed, "last_frame": True, "prompt": clip_prompt(params.get("prompt"), i)}
-            if tail:  # opens on the previous clip's last second instead of the start image, and sees the first picture
+                "frames": frames, "seed": seed + i, "last_frame": True, "prompt": clip_prompt(params.get("prompt"), i + bool(kept_from))}
+            # its own seed: with clip 1's noise a later clip played clip 1 again (docs/LONG_VIDEO.md, 2026-12-25)
+            if tail:  # opens on the previous clip's last second instead of the start image, and sees the first picture's faces
                 p.pop("image", None)
                 p["tail"], p["anchor"] = tail.name, anchor
             prog(0)
@@ -106,17 +172,7 @@ def run(job, model, params: dict, clip, progress) -> list[Path]:
             mp4.replace(part)
             parts.append(part)
             if not anchor:  # text to video: clip 1's first frame is who and where
-                from . import posters
-
-                name = f".{uuid.uuid4().hex[:12]}.png"
-                try:
-                    posters.frame(part, 0).save(config.UPLOADS / name)
-                    made = anchor = name
-                except Exception:  # noqa: BLE001 - the anchor only helps the likeness: the clips still continue from the tail
-                    from .crashlog import log
-
-                    log.warning("job %s: no anchor frame, going on without it", job.id, exc_info=True)
-                    (config.UPLOADS / name).unlink(missing_ok=True)
+                anchor_from(part)
             if tail:
                 tail.unlink(missing_ok=True)
             tail = config.UPLOADS / f".{uuid.uuid4().hex[:12]}.npz"  # the engine's own frames and sound, never through a codec
@@ -124,14 +180,14 @@ def run(job, model, params: dict, clip, progress) -> list[Path]:
     except Cancelled:
         if not parts:
             raise
-        note = f"Stopped · {kept(lengths, len(parts), fps)}"
+        note = f"Stopped · {kept(shown, len(parts), fps)}"
     except Exception as e:  # noqa: BLE001 - a failed clip keeps the finished ones
         if not parts:
             raise
         from .crashlog import log
 
         log.warning("job %s: clip %d of %d failed", job.id, len(parts) + 1, n, exc_info=True)
-        note = f"Clip {len(parts) + 1} of {n} didn't finish ({friendly_error(e)}) · {kept(lengths, len(parts), fps)}"
+        note = f"Clip {len(parts) + 1} of {n} didn't finish ({friendly_error(e)}) · {kept(shown, len(parts), fps)}"
     finally:
         for f in (tail, made and config.UPLOADS / made):
             if f:
@@ -140,17 +196,17 @@ def run(job, model, params: dict, clip, progress) -> list[Path]:
     try:
         if not note:
             try:
-                progress(0.98, "Joining clips")
+                progress(0.98, "Joining clips" if n > 1 else "Encoding video")
             except Cancelled:  # Stop after the last clip was made: nothing is left to stop, keep the whole video
                 pass
-        join(parts, out, fps, engines.overlap(fps))
+        join(parts, out, fps, engines.overlap(fps), skip)
     except BaseException:  # no half video in outputs (as ltx_video's _removed_on_failure)
         out.unlink(missing_ok=True)
         raise
     finally:
         for part in parts:
             part.unlink(missing_ok=True)
-    job.params["duration"] = joined(lengths[:len(parts)], fps) / fps  # the kept length (the real joined frames), the same on tile, player and note
+    job.params["duration"] = joined(shown[:len(parts)], fps) / fps  # the kept length (the real joined frames), the same on tile, player and note
     if note:
         job.params["long_note"] = note
         job.params["kept_clips"] = len(parts)  # stopped or failed in clip kept_clips + 1 of segments
@@ -173,12 +229,13 @@ def kept(lengths: list[int], done: int, fps: float) -> str:
     return f"{seconds(lengths[:done], fps)} kept ({done} of {len(lengths)} {'clip' if len(lengths) == 1 else 'clips'})"
 
 
-def join(parts: list[Path], out: Path, fps: float, lap: int) -> None:
+def join(parts: list[Path], out: Path, fps: float, lap: int, skip: int = 0) -> None:
     """One MP4 from clips that each open on the previous clip's last `lap` frames: those are dropped, except the last
     few, which the picture crossfades over (the two clips decode the same moment a little differently). Each clip's
     sound starts where its first frame is shown and takes over where its own picture does (mix), so the sound stays
     in step with the picture and a join never clicks or drops out. Later clips are pulled gently back towards clip 1's
-    saturation and contrast (grade, ramped between the clips' centres) and loudness (level, a slow ramp)."""
+    saturation and contrast (grade, ramped between the clips' centres) and loudness (level, a slow ramp).
+    `skip`: frames (and their sound) dropped from the first clip's start, which repeat the video this one goes on from."""
     import collections
 
     import av
@@ -186,10 +243,10 @@ def join(parts: list[Path], out: Path, fps: float, lap: int) -> None:
     from fractions import Fraction
 
     rate = Fraction(fps).limit_denominator(1001)
-    looks = [look(part, lap if i else 0) for i, part in enumerate(parts)]  # (frames, saturation, contrast) per clip
+    looks = [look(part, lap if i else skip) for i, part in enumerate(parts)]  # (frames, saturation, contrast) per clip
     ref, centres, own = looks[0], [], 0
     for i, (count, _, _) in enumerate(looks):
-        mine = count - (lap if i else 0)
+        mine = count - (lap if i else skip)
         centres.append(own + mine / 2)
         own += mine
     sat = ramp(centres, [toward(ref[1], s, SAT_CAP) for _, s, _ in looks], own)
@@ -228,6 +285,8 @@ def join(parts: list[Path], out: Path, fps: float, lap: int) -> None:
                             w = (j + 1) / (len(held) + 1)
                             emit((held[j] * (1 - w) + px * w).round().astype(np.uint8))
                         continue
+                    if not i and k < skip:
+                        continue
                     tail.append(px)
                     if len(tail) > blend:
                         emit(tail.popleft())
@@ -237,6 +296,8 @@ def join(parts: list[Path], out: Path, fps: float, lap: int) -> None:
                     rs = av.AudioResampler(format="fltp", layout="stereo", rate=sr)
                     blocks = [r.to_ndarray() for f in src.decode(audio=0) for r in rs.resample(f)] + [r.to_ndarray() for r in rs.resample(None)]
                     pcms.append(np.concatenate(blocks, axis=1).astype(np.float32) if blocks else np.zeros((2, 0), np.float32))
+                if not i and skip:
+                    pcms[0] = pcms[0][:, round(skip * sr / float(rate)):]
         for px in held:
             emit(px)
         for packet in vs.encode():

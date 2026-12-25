@@ -357,7 +357,8 @@ class Queue:
         """A video longer than one clip: one engine run per clip (each checks memory), joined (long_video.py)."""
         model = BY_ID[work.model]
         clip = lambda params, prog: self._engine_run(job, model.engine, Job(kind=work.kind, model=work.model, params=params, id=job.id), prog)  # noqa: E731
-        return long_video.run(job, model, work.params, clip, progress)
+        rest_of = work.params.get("rest_of")
+        return long_video.run(job, model, work.params, clip, progress, long_video.kept_video(self.jobs, rest_of) if rest_of else None)
 
     def _engine_run(self, job: Job, name: str, work: Job, progress) -> list:
         """Run `work` (the job, or one step of an avatar job) on engine `name`: wait for memory, then the engine's thread."""

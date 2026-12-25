@@ -35,7 +35,8 @@ REST
                                      single_clip_seconds (GET /api/models): one job of joined clips of up to its
                                      clip_seconds (long_video.py), stage
                                      "Clip n of m · …", params.segments = m; Stop or a failed clip keeps the clips
-                                     made so far as the result, with params.long_note saying so
+                                     made so far as the result, with params.long_note saying so. params.rest_of (such
+                                     a job's id): the missing part, going on from its last second and its faces
   GET    /api/jobs/{id}?wait=SECONDS one job plus "files" (absolute output paths); waits up to SECONDS for it to finish
   GET    /api/jobs/{id}/preview      newest step preview of a running image job, or a video's draft frame (JPEG, 404 until there is one)
   GET    /api/jobs/{id}/poster?index=I  first frame of video output I (JPEG, made on first request for older videos);
@@ -466,6 +467,8 @@ def _create_job(body: dict) -> dict:
         raise HTTPException(400, "edit_image is for image jobs, without image")
     if params.get("control") is not None or params.get("control_image"):
         _check_control(body.get("kind"), params)
+    if params.get("rest_of") is not None:
+        _check_rest(body.get("kind"), params)
     if params.get("extend") is not None:
         _check_extend(body.get("kind"), params)
     elif body.get("kind") in ("image", "video") and not str(params.get("prompt", "")).strip() and not (body.get("kind") == "video" and params.get("image")):
@@ -511,6 +514,27 @@ def _check_control(kind, params: dict) -> None:
         raise HTTPException(400, f"control: {' or '.join(models.CONTROLS)}, for an image job with control_image (an upload)")
     if any(params.get(k) for k in ("image", "edit_image", "extend", "avatar", "avatars")):
         raise HTTPException(400, "control: not with image, edit_image, extend or avatars")
+
+
+def _check_rest(kind, params: dict) -> None:
+    """params.rest_of ("Make the rest"): the job of a long video that stopped early. The new video goes on from its last
+    second (long_video.py), at its frame rate, and never on a seed one of its clips had: that one would play again."""
+    job_id = params["rest_of"]
+    src = queue.jobs.get(job_id) if isinstance(job_id, str) else None
+    if kind != "video" or not isinstance(job_id, str) or src and (src.kind != "video" or src.state != "done" or not src.params.get("kept_clips")):
+        raise HTTPException(400, "rest_of: the job id of a long video that stopped early, for a video job")
+    if not src or not src.outputs or not (config.OUTPUTS / src.outputs[0]).is_file():
+        raise HTTPException(404, "The video this one goes on from is no longer here.")
+    fps = src.params.get("fps") or models.BY_ID[src.model].defaults.get("fps", 24)
+    if params.get("fps") is None:
+        params["fps"] = fps
+    if params["fps"] != fps:
+        raise HTTPException(400, f"fps: {fps:g}, as the video this one goes on from")
+    if params.get("frames") is None:
+        params["frames"] = 121  # the model's usual length, as for any video
+    first, kept, seed = src.params.get("seed"), src.params["kept_clips"], params.get("seed")
+    if first is not None and seed not in (None, "", -1) and first <= seed < first + kept:
+        params["seed"] = int(first + kept)  # the one its next clip would have had: the same every time
 
 
 def _check_extend(kind, params: dict) -> None:

@@ -22,10 +22,12 @@ const lowMemory = () => !!videoModel()?.low_memory; // docs/LOW_MEMORY.md
 const clipMax = () => videoModel()?.clip_seconds || 10; // the longest clip of a joined video
 const singleMax = () => videoModel()?.single_clip_seconds || clipMax(); // up to this a video is one clip (16 GB Macs: longer than clipMax)
 // frames of each clip a length is made of: long_video.is_long and plan on the server, kept in step
-const clipsOf = (seconds, fps) => {
-  const frames = seconds * fps + 1, longest = Math.floor((clipMax() * fps) / 8) * 8 + 1;
-  if (frames <= Math.max(longest, Math.floor((singleMax() * fps) / 8) * 8 + 1)) return [frames];
+// (rest: the missing part of a stopped video, whose first clip opens on the kept one's last second too: rest_plan)
+const clipsOf = (seconds, fps, rest = false) => {
+  const longest = Math.floor((clipMax() * fps) / 8) * 8 + 1;
   const lap = Math.max(1, Math.round(fps / 8)) * 8 + 1; // each clip opens on the last second of the one before
+  const frames = rest ? Math.floor((seconds * fps + lap) / 8) * 8 + 1 : seconds * fps + 1;
+  if (frames <= (rest ? longest : Math.max(longest, Math.floor((singleMax() * fps) / 8) * 8 + 1))) return [frames];
   const n = Math.ceil((frames - lap) / (longest - lap));
   const k = Math.round((frames - n + (n - 1) * lap) / 8); // 8-frame steps over all clips
   return Array.from({ length: n }, (_, i) => Math.min(longest, (Math.floor(k / n) + (i >= n - (k % n) ? 1 : 0)) * 8 + 1));
@@ -406,18 +408,19 @@ export function videoView() {
       box?.select();
     } catch (e) { toast(e.message, true); }
   };
-  // a long video that stopped early (r4 #25): the missing clips, from its last frame, as one new job
+  // a long video that stopped early (r4 #25): the missing clips as one new job. rest_of has the server go on from its
+  // last second and its faces, on a seed of its own (long_video.py); the last frame alone lost both (2026-12-25)
   const rest = (job) => {
     const p = job.params;
     if (!(p.kept_clips != null && p.segments > p.kept_clips)) return null;
-    const seconds = Math.round((p.frames - 1) / p.fps) - Math.round(p.duration ?? 0); // duration: the kept video's real length
-    const left = clipsOf(seconds, p.fps).length; // the new job's own plan, not the clips the stopped one missed
-    return { label: `Make the rest · ${left} ${left === 1 ? "clip" : "clips"}`, icon: NEXT, title: `Make the missing ${seconds} s from this video's last frame, with the same prompt and seed`,
+    const fps = p.fps || 24, seconds = Math.round((p.frames - 1) / fps) - Math.round(p.duration ?? 0); // duration: the kept video's real length
+    const left = clipsOf(seconds, fps, true).length; // the new job's own plan, not the clips the stopped one missed
+    return { label: `Make the rest · ${left} ${left === 1 ? "clip" : "clips"}`, icon: NEXT, title: `Make the missing ${seconds} s with the same prompt: the movement and the faces go on from here`,
       run: async () => {
         try {
           const { name } = await api.frameOf(job.id, 0, "last");
-          const params = Object.fromEntries(Object.entries(p).filter(([k]) => !RETRY_DROP.includes(k) && k !== "shape"));
-          await api.submit("video", job.model, { ...params, image: name, frames: seconds * p.fps + 1 });
+          const params = Object.fromEntries(Object.entries(p).filter(([k]) => !RETRY_DROP.includes(k) && k !== "shape" && k !== "start_drawn"));
+          await api.submit("video", job.model, { ...params, rest_of: job.id, image: name, frames: seconds * fps + 1 });
           toast(`Making the rest · ${left} ${left === 1 ? "clip" : "clips"}`);
         } catch (e) { toast(e.message, true); }
       } };

@@ -22,7 +22,8 @@ jobs.Queue._run ── long_video.is_long? ── no ──> _engine_run ──>
                           v
                  Queue._long ──> long_video.run
                      for each clip: _engine_run (memory check) ──> Engine.run ──> MP4 + tail .npz
-                     clip 1 only: its first frame becomes the anchor (when there is no start image)
+                     clip 1 only: its first frame becomes the anchor (when there is no start image);
+                     later clips are shown only the faces in it
                      join(parts) ──> one MP4 (picture re-encoded, sound crossfaded and levelled)
 ```
 
@@ -79,8 +80,8 @@ In Best both stages use one `torch.Generator`, so stage 2 continues the noise st
 |---|---|---|
 | Tail | `params.last_frame` -> `_tail` -> `params.tail` | The clip's last 25 frames and its sound latents go into an `.npz` in the uploads folder. The next clip takes the frames as a video condition at index 0. No video codec in between |
 | Sound prefix | `SoundScheduler.prefix` / `noise` | LTX conditions sound on nothing, so after every step the first second of sound latents is replaced by the previous clip's, noised to that step's level |
-| Anchor | `params.anchor` | The start image (or clip 1's first frame) as a keyframe at latent index `(overlap(fps) - 1) // 8 - 1`, inside the repeated second that the join drops |
-| Shared seed | `long_video.run` | One seed for all clips, written to `params.seed` |
+| Anchor | `params.anchor`, `faces.boxes`, `faces.close_up`, `ContinuePipeline` | **Only the faces** of the start image (or of clip 1's first frame), brought close (the biggest is 45 % of the height, at most 3 times closer), as a keyframe dated one second before the clip (`ContinuePipeline.BEFORE`), as an earlier moment of the shot. No face found: no keyframe |
+| A seed per clip | `long_video.run` | Clip i (from 0) runs with `params.seed + i`; `params.seed` is clip 1's, so a re-run repeats the whole video |
 | Hidden prompt | `long_video.clip_prompt` | A sound sentence on every clip (none when the prompt names both music and speech, `long_video.sound`); `CONTINUE` and `SOUND_ON` on clips 2..n. `params.prompt` stays as typed |
 | Join | `long_video.join` | Drops the repeated second, blends 8 frames, level-matches (within 12 dB) and crossfades sound over up to 0.5 s (`mix`), pulls colour (`grade`) and loudness (`level`) part of the way back to clip 1 |
 
@@ -96,7 +97,7 @@ The colour pull is partial and capped (`SOFT`, `SAT_CAP`, `CON_CAP`, `LOUD_UP`, 
 | `kept_clips` | only when short: clips in the result |
 | `low_memory` | copied up from any clip that ran a low-memory plan |
 
-Stop or a failed clip **after at least one finished clip** ends the job as `done` with the joined finished clips. With no finished clip the job is cancelled or failed as usual. Stop after the last clip, or during the join, is ignored. Exception: an avatar video. The cancel flag stays set, so the next `progress()` call in `avatars.py` (face lock or "Measuring the likeness") raises and the job ends `cancelled`, with the joined video still in its outputs. In the UI, "Make the rest · n clips" takes the last frame and submits a **new** job; it does not append to the first video.
+Stop or a failed clip **after at least one finished clip** ends the job as `done` with the joined finished clips. With no finished clip the job is cancelled or failed as usual. Stop after the last clip, or during the join, is ignored. Exception: an avatar video. The cancel flag stays set, so the next `progress()` call in `avatars.py` (face lock or "Measuring the likeness") raises and the job ends `cancelled`, with the joined video still in its outputs. In the UI, "Make the rest · n clips" submits a **new** job with `params.rest_of` = the stopped job's id; it does not append to the first video. `Queue._long` finds the kept video (`long_video.kept_video`) and `run` makes the first clip as a later clip: it opens on the kept video's last second and sees the faces of the first picture of the first video in the chain, with the continuation prompt. The repeated second is dropped at the end (`join(skip=...)`). The picture only: the sound latents are not in a finished video, so the sound starts fresh. The server moves a seed that one of the kept clips had to the next clip's (`server._check_rest`).
 
 **MLX fallback** (`_mlx_start`): the stage reads `FALLBACK` = "Loading model · using the slower low-memory engine" and the torch `stream` path runs.
 
@@ -122,8 +123,10 @@ A failure **inside** a clip does not fall back.
 | `atelier/models.py` | `ltx-2.5` entry: `ignore`, `peak_gb`, `gb_per_s`, `clip_seconds`, `low_plans` | see [model catalogue](./model-catalog-and-downloads.md) |
 | `atelier/posters.py` | posters and frame extraction | tiles, "use this frame" |
 | `atelier/ui/js/views/video.js` | `clipsOf` (copy of `plan`), Length and Quality rows, "Make the rest" | see [UI screens](./ui-screens.md) |
+| `atelier/engines/faces.py` | where the faces are in a picture (macOS's own detector, through the `Quartz` bindings pywebview brings), and the picture brought close to them | which part of the anchor later clips see |
+| `tests/test_long_video_rest.py` | "Make the rest": what it goes on from, its seed and length, the clip count on the screen | `rest_of`, `clipsOf` |
 | `docs/LONG_VIDEO.md`, `docs/long-video/` | the measurements behind the choices | before changing a continuity constant |
-| `tests/test_video_plans.py`, `test_video_preview.py`, `test_long_video_edges.py`, `test_api.py` | no-GPU tests | every change here |
+| `tests/test_video_plans.py`, `test_video_preview.py`, `test_long_video_edges.py`, `test_long_video_faces.py`, `test_api.py` | no-GPU tests | every change here |
 
 ## Invariants
 
@@ -135,14 +138,15 @@ A failure **inside** a clip does not fall back.
 6. **Free torch GPU memory only through `memory.empty_torch_cache` / `free_torch_modules`.** A raw `torch.mps.empty_cache()` after a large model holds the Python lock and freezes the server. Check: `grep -rn "torch.mps.empty_cache" atelier` finds only `engines/memory.py` and `_release` in `engines/mlx_video/text.py` (after the small encode); `tests/test_gil.py` covers the helpers (skipped without an Apple GPU).
 7. **Any new weight folder that `_pipes` loads must be in `PARTS`.** Otherwise it loads slowly with no progress and no way to cancel. Weights read through memory mapping from a slow drive once froze the server long enough to look like a crash (unverified, from session 2026-12-04).
 8. **The out-of-memory wording and the retry rule move together.** The engine raises `NO_MEMORY`; `jobs.py` retries once when the message contains "out of memory" or "not enough memory" **and** `engines.unload_idle` freed another idle engine. Change the wording and the match in one commit.
-9. **The clip plan exists more than once.** `long_video.plan` + `is_long` (server), `clipsOf` in `video.js`, and a copy in the iPhone app (separate repository; unverified, not checkable from here). `engines.overlap` rounds half up to match JavaScript. Both `clip_seconds` and `single_clip_seconds` must be used, or small Macs show a wrong count.
+9. **The clip plan exists more than once.** `long_video.plan` + `rest_plan` + `is_long` (server), `clipsOf` in `video.js`, and a copy in the iPhone app (separate repository; unverified, not checkable from here). `engines.overlap` rounds half up to match JavaScript. Both `clip_seconds` and `single_clip_seconds` must be used, or small Macs show a wrong count.
 10. **`fit` in `engines/__init__.py` mirrors `fit` in `ui/js/views/studio.js`.** Change both; no shared test covers the pair.
 11. **Hidden text never reaches `params.prompt`**, or Reuse and Info show words the user did not type.
 12. **Finished work is never thrown away late.** `Cancelled` passes through broad handlers; a failed anchor frame is optional; Stop at "Joining clips" is ignored; a half-written MP4 is deleted (`_removed_on_failure`, and the `except` around `join`). Check: `tests/test_long_video_edges.py`.
 13. **Reset `SoundScheduler.prefix` for every run** (`sound.prefix = None`): the scheduler object lives on the cached condition pipeline. `last_frame` must select that pipeline, or `_tail` cuts stale latents.
 14. **Stage strings, param names and error sentences are an API.** `step i/n`, `Clip i of n · ...`, `Joining clips`, `long_note`, `kept_clips`, `segments`, `clip_seconds`, `single_clip_seconds` are read or shown by the web UI and, through the REST API, the iPhone app (its side is not checkable from here). A rename needs a matching change in both.
 15. **Videos never start on their own or loop** (`media` in `ui/js/ui.js`, `player` in `ui/js/kit.js`). A `<video>` used as a still keeps `#t=0.1`, or WebKit draws a blank tile.
-16. **Scripts import `atelier` before any Hugging Face library**, or they use the default cache and download the model again.
+16. **No two clips share a seed (the rest of a stopped video included), and a later clip never sees the whole first picture.** With clip 1's noise a later clip plays clip 1 again; LTX copies whatever a keyframe holds, so the whole picture brings the opening scene back, also at a lower strength or placed before the clip. The faces are dated before the clip: inside it they hold less well over a minute; and brought close, because a face a few latent cells big says too little ([LONG_VIDEO.md](../LONG_VIDEO.md), 2026-12-25). Check: `tests/test_long_video_faces.py`, and the seeds in `test_a_long_video_is_one_job_of_joined_clips`.
+17. **Scripts import `atelier` before any Hugging Face library**, or they use the default cache and download the model again.
 
 ## Recipes
 
@@ -167,11 +171,12 @@ Done when: `uv run pytest tests/test_edge_routes.py tests/test_api.py -q` passes
 
 ### Change continuity (overlap, anchor, prompt sentences, join)
 1. Read the Continuity sections of [LONG_VIDEO.md](../LONG_VIDEO.md): each constant has a measured reason.
-2. Overlap: `engines.overlap`, then `clipsOf` in `video.js`, the anchor index in `ltx_video.py`, and `CONDITION_S` in `memory.py`.
-3. Keep the tail lossless (`.npz`) and the seed shared.
+2. Overlap: `engines.overlap`, then `clipsOf` in `video.js`, and `CONDITION_S` in `memory.py`.
+3. Keep the tail lossless (`.npz`), a seed per clip, and the anchor to its faces (Invariant 16).
+   Test with something that crosses the picture and leaves it (a train), in Fast and in Best, and with a person who turns away before the join and comes back after it: the first shows a restarted action, the second a changed face.
 4. Keep the colour and loudness correction partial and capped.
 
-Done when: `uv run pytest tests/test_api.py -q -k "join or sound_of_each or long_video"` and `uv run pytest tests/test_video_plans.py tests/test_long_video_edges.py -q` pass, and a real joined video has been watched and listened to across every join.
+Done when: `uv run pytest tests/test_api.py -q -k "join or sound_of_each or long_video"` and `uv run pytest tests/test_video_plans.py tests/test_long_video_edges.py tests/test_long_video_faces.py -q` pass, and a real joined video has been watched and listened to across every join.
 
 ### Change what Stop or a failure keeps
 1. Edit the `except` branches and the tail of `long_video.run`.
@@ -220,6 +225,9 @@ Done when: a job of the new model finishes through the queue, Cancel works durin
 - **"Stopped · 30 s" next to a different asked length** -> `params.frames` is the request, `params.duration` the result -> show `duration` for the video (code).
 - **The MCP docstring says each clip starts from the previous last frame** -> stale: it is the last second of picture and sound plus an anchor (code).
 - **Sound fades inside a clip, or clip 1 has a ringing tone** -> model behaviour; the leveller may add at most 9 dB (`LOUD_UP`; [LONG_VIDEO.md](../LONG_VIDEO.md)).
+- **After a join the opening plays again, or the contrast jumps** -> a shared seed, or more of the first picture than its faces in the keyframe -> Invariant 16; `grade` cannot hide it (code; [LONG_VIDEO.md](../LONG_VIDEO.md)).
+- **A person looks different after a join** -> no face was found in the first picture (turned away, or very small), so nothing holds it but the last second; or the person left the frame and came back, the hardest case -> start from a picture that shows the face well (code: `faces.boxes`).
+- **The rest of a stopped video moves the wrong way, or shows another person** -> the job had no `params.rest_of`, only the last frame as `image` (an older client) -> send `rest_of` ([LONG_VIDEO.md](../LONG_VIDEO.md#make-the-rest-2026-12-25)).
 - **A speech check finds "Thank you." in wind** -> a known Whisper invention -> check level and spectrum too ([LONG_VIDEO.md](../LONG_VIDEO.md)).
 - **A probe run is killed on a busy Mac** -> the watchdog in `scripts/engine_probe.py` (kills under 30 % of RAM available), not the engine -> close other models and run it again (code).
 - **Likeness is lost in an avatar video** -> LTX drifts on its own; the video is face-locked afterwards only when `face_lock` is on, the feature is enabled and FaceFusion is installed (`params.face_lock` records what ran), see [avatars](./avatars-and-face-swap.md) (code).
@@ -236,10 +244,10 @@ Done when: a job of the new model finishes through the queue, Cancel works durin
 No GPU and no weights needed (seconds; the tests use a temporary data folder):
 
 ```
-uv run pytest tests/test_video_plans.py tests/test_video_preview.py tests/test_long_video_edges.py -q
+uv run pytest tests/test_video_plans.py tests/test_video_preview.py tests/test_long_video_edges.py tests/test_long_video_faces.py tests/test_long_video_rest.py -q
 ```
 
-Expected: `17 passed`. Without `mlx`, two of them are skipped; without `mflux`, one more.
+Expected: `34 passed`. Without `mlx`, two of them are skipped; without `mflux`, one more.
 
 ```
 uv run pytest tests/test_api.py -q -k "long_video or clips_join or sound_of_each or join_levels or failed_clip or stop_keeps or video_length or original_shape or poster or start_image_needs"

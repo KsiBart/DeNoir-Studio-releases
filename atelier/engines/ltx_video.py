@@ -9,7 +9,7 @@ LTX-2.5-Diffusers' default `transformer/` is the DISTILLED model. It runs on fix
 
 Params: prompt (optional with image: engines.video_prompt), negative_prompt, width, height, frames, fps, seed, fast, image (uploaded start frame: image-to-video),
 last_frame (also return the clip's tail for the next clip: long_video.py), tail (an upload: start from the previous
-clip's tail, long_video.py), anchor (an upload: the long video's first picture, shown to every later clip as well).
+clip's tail, long_video.py), anchor (an upload: the long video's first picture, whose faces every later clip sees as well).
 The whole pipeline stays on the GPU: on 128 GB+ Macs no CPU offload is needed.
 
 Do not add the repo's distilled LoRA: it is for the full (SFT) transformer; on the distilled one it gave dark,
@@ -36,10 +36,10 @@ from diffusers.pipelines.ltx2.latent_upsampler import LTX2LatentUpsamplerModel
 from diffusers.pipelines.ltx2.utils import DEFAULT_NEGATIVE_PROMPT, DISTILLED_SIGMA_VALUES, LTX2_5_IMAGE_CRF, STAGE_2_DISTILLED_SIGMA_VALUES
 from diffusers.utils import encode_video, load_image
 from huggingface_hub import try_to_load_from_cache
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .. import config, crashlog
-from . import GRID, MEMORY, PREVIEWS, clip_seconds, memory, opaque, output_path, overlap, read_ahead, stream, video_prompt
+from . import GRID, MEMORY, PREVIEWS, clip_seconds, faces, memory, opaque, output_path, overlap, read_ahead, stream, video_prompt
 from .memory import cap_torch, empty_torch_cache, free_torch_modules, low_plan
 
 # The snapshot folders the pipeline and the upsampler load (others in the repo, like diffusion_decoder, are unused).
@@ -106,7 +106,7 @@ class Engine:
             # Same weights, no second copy. dtype is required: without it from_pipe converts the SHARED modules to
             # float32 in place (66 -> 182 GB, 2026-12-03), which made video slow and ran the Mac out of memory.
             self._i2v = LTX2ImageToVideoPipeline.from_pipe(pipe, dtype=torch.bfloat16)
-            self._cond = LTX2ConditionPipeline.from_pipe(pipe, dtype=torch.bfloat16)  # a long video's later clips
+            self._cond = ContinuePipeline.from_pipe(pipe, dtype=torch.bfloat16)  # a long video's later clips
             # as the pipeline's own copy of the scheduler, plus the tail (LTX2Pipeline and the image one always copy theirs)
             self._cond.audio_scheduler = SoundScheduler.from_config(pipe.scheduler.config)
         return self._t2v, self._i2v, self._upsample
@@ -164,7 +164,7 @@ class Engine:
             vae.enable_tiling()  # the start image is encoded in the same tiles as on the torch path
             parts = dict(scheduler=FlowMatchEulerDiscreteScheduler.from_pretrained(snapshot / "scheduler"), vae=vae, audio_vae=avae,
                          text_encoder=None, tokenizer=None, connectors=co, transformer=tr, vocoder=None)
-            cond = _on_mps(LTX2ConditionPipeline)(**parts)
+            cond = _on_mps(ContinuePipeline)(**parts)
             cond.audio_scheduler = SoundScheduler.from_config(parts["scheduler"].config)
             self._mlx = (snapshot, _on_mps(LTX2Pipeline)(**parts), _on_mps(LTX2ImageToVideoPipeline)(**parts), cond)
         return self._mlx[1:]
@@ -250,20 +250,23 @@ class Engine:
         crf = {"crf": LTX2_5_IMAGE_CRF} if mlx else {}
         image = load_image(opaque(str(config.UPLOADS / p["image"]))) if p.get("image") else None  # a cut-out starts on white
         pipe, start = (i2v, {"image": image} | ({"image_crf": LTX2_5_IMAGE_CRF} if mlx else {})) if image is not None else (t2v, {})
-        sound.prefix = None
+        sound.prefix = cond.faces = None
         if p.get("last_frame"):  # long_video.py: every clip through the condition pipeline, whose sound scheduler keeps the tail
             pipe, start = cond, {"conditions": [LTX2VideoCondition(frames=image, index=0, **crf)] if image is not None else None}
         if p.get("tail"):  # long_video.py: the clip opens on the previous clip's last second, picture and sound
             with np.load(config.UPLOADS / Path(p["tail"]).name) as t:
                 pipe, start = cond, {"conditions": [LTX2VideoCondition(frames=t["frames"], index=0)]}
-                sound.prefix = torch.from_numpy(t["audio"]).to("mps")
-            sound.noise = torch.randn(sound.prefix.shape, generator=torch.Generator("mps").manual_seed(seed), device="mps")
-            if p.get("anchor"):  # who and where, from the very start: a keyframe inside the repeated second, whose
-                # frames the join drops, so it steers the faces and the place without showing (2026-12-06: faces
-                # 0.68-0.55 ArcFace to the start image over clips 2-5 instead of 0.59-0.49, saturation 16 not 12).
-                # A 60 s walk (2026-12-06, late) kept walking on through new benches and lamps: no pull back at any join.
+                if "audio" in t:  # not when the tail was cut from a finished video ("Make the rest")
+                    sound.prefix = torch.from_numpy(t["audio"]).to("mps")
+                    sound.noise = torch.randn(sound.prefix.shape, generator=torch.Generator("mps").manual_seed(seed), device="mps")
+            if p.get("anchor"):  # who, from the very start: the first picture's faces as a keyframe, which
+                # ContinuePipeline dates before the clip. Only the faces: the whole picture restarted the action, also a
+                # weaker or an earlier one (docs/LONG_VIDEO.md, 2026-12-25). No face in it: nothing to hold.
                 first = load_image(opaque(str(config.UPLOADS / Path(p["anchor"]).name)))
-                start["conditions"].append(LTX2VideoCondition(frames=first, index=(overlap(fps) - 1) // 8 - 1, **crf))
+                first = ImageOps.fit(first, (width, height))  # as the pipeline crops it
+                if found := faces.boxes(first):
+                    first, cond.faces = faces.close_up(first, found)
+                    start["conditions"].append(LTX2VideoCondition(frames=first, index=1, **crf))  # not 0 = a keyframe; its time is set there
         shared = dict(frame_rate=fps, num_frames=frames, generator=torch.Generator("mps").manual_seed(seed),
                       return_dict=False, **UNGUIDED, **start)
         if mlx:
@@ -493,6 +496,37 @@ def _sound_mlx(snapshot: Path, latents) -> tuple:
     finally:
         del aud, voc
         mx.clear_cache()
+
+
+class ContinuePipeline(LTX2ConditionPipeline):
+    """The condition pipeline, plus `faces` (faces.boxes, or None): of a keyframe only the parts over those faces are
+    shown to the model, dated BEFORE seconds before the clip. LTX copies whatever a keyframe holds, so a long video's
+    first picture shown whole made each later clip play the opening again; its faces alone keep the person without the
+    scene, and as an earlier moment they hold for a whole minute: inside the clip they clash with where the head is by
+    then, and the likeness slipped. The engine brings the picture close to them first (faces.close_up; docs/LONG_VIDEO.md)."""
+
+    faces, BEFORE = None, 1.0
+
+    def prepare_latents(self, *args, **kwargs):
+        latents, mask, clean, coords = super().prepare_latents(*args, **kwargs)
+        if coords is None or self.faces is None:
+            return latents, mask, clean, coords
+        rows, cols = (kwargs[k] // self.vae_spatial_compression_ratio for k in ("height", "width"))
+        base = latents.shape[1] - rows * cols  # the clip's own tokens; the keyframe's (one frame) come after them
+        keep = torch.tensor(face_tokens(self.faces, rows, cols), dtype=torch.long, device=latents.device)
+        all_ = torch.cat([torch.arange(base, device=latents.device), base + keep])
+        if not len(keep):
+            return latents[:, all_], mask[:, all_], clean[:, all_], None
+        coords = coords[:, :, keep].clone()
+        coords[:, 0] -= coords[:, 0].min() + self.BEFORE  # axis 0 is time, in seconds
+        return latents[:, all_], mask[:, all_], clean[:, all_], coords
+
+
+def face_tokens(found: list, rows: int, cols: int) -> list[int]:
+    """The cells of a rows x cols picture (row by row) whose centre lies on a face or close around it (hair, hat, collar)."""
+    def near(x, y):
+        return any(fx - 0.35 * w < x < fx + 1.35 * w and fy - 0.525 * h < y < fy + 1.35 * h for fx, fy, w, h in found)
+    return [r * cols + c for r in range(rows) for c in range(cols) if near((c + 0.5) / cols, (r + 0.5) / rows)]
 
 
 class SoundScheduler(FlowMatchEulerDiscreteScheduler):

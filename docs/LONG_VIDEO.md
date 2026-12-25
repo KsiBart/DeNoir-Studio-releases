@@ -3,7 +3,8 @@
 Videos longer than one clip, and how long one clip can be. Study and implementation of 2026-12-06 (owner approved the
 same day: "videos of 60–90 s"). Code: `atelier/long_video.py`, `Model.clip_seconds` in `models.py`,
 `jobs.Queue._long`, `params.last_frame` / `params.tail` and `SoundScheduler` in `engines/ltx_video.py`, the Length / Long
-rows in `ui/js/views/video.js`. Continuity (one shot, not clips): see [Continuity](#continuity-2026-12-06-evening) below.
+rows in `ui/js/views/video.js`. Continuity (one shot, not clips): see [Continuity](#continuity-2026-12-06-evening) below, and
+[The action goes on](#the-action-goes-on-2026-12-25) for what changed on 2026-12-25 (a seed per clip, only the faces of the first picture).
 
 ## What the client sees
 
@@ -14,7 +15,8 @@ rows in `ui/js/views/video.js`. Continuity (one shot, not clips): see [Continuit
 - The result is one MP4 in the strip and the Gallery. Stop during clip 2 or later, or a clip that fails, keeps the
   clips already made as the result, with a line under its caption: "Stopped · 24 s kept (2 of 5 clips) · during clip
   3 of 5" (24 s: the kept clips' real joined length, each repeated second counted once), and "Make the rest · n clips"
-  on the bar, n counted by the plan for the missing seconds.
+  on the bar, n counted by the plan for the missing seconds. That makes a second video, which goes on from the kept one
+  ([Make the rest](#make-the-rest-2026-12-25)); the two are not joined.
 
 ## How it is made
 
@@ -22,7 +24,8 @@ rows in `ui/js/views/video.js`. Continuity (one shot, not clips): see [Continuit
 - `plan()`: the fewest clips of up to `clip_seconds` (15 s for LTX-2.5; on Macs where the low-memory MLX plan would not fit that for a later clip, `memory.clip_cap`: 13 s on 24 GB, 5 s on 16 GB, see MLX_VIDEO.md "Step 2 · wiring"), each 8n + 1 frames; every later clip repeats
   the last second of the one before (`engines.overlap`: 25 frames at 24 fps), so 20 s = 249 + 257 frames,
   30 s = 3 × 257, 45 s = 4 × 289, 60 s = 3 × 305 + 2 × 313, 90 s = 6 × 329 + 337 (about 10-14 s a clip).
-- Every clip runs through LTX's condition pipeline with the same seed, shape, mode and negative prompt. Clip 1 starts
+- Every clip runs through LTX's condition pipeline with the same shape, mode and negative prompt, and its own seed (the
+  video's seed, + 1 for each later clip; the same seed until 2026-12-25). Clip 1 starts
   from the start image (if any); each later clip opens on the previous clip's tail: its last 25 frames as a video
   condition (motion carries on, not just a still), and its last second of sound latents held in the new clip's first
   second (`SoundScheduler`). The engine hands the tail over as an `.npz` (`params.last_frame` → `params.tail`), never
@@ -104,7 +107,7 @@ motion, and the same kind of sound throughout. Four changes, all hidden from the
    comes out at the same level to 0.1 dB (-41.7/-41.7, -43.4/-43.3, -46.6/-46.5, -44.2/-44.2).
 3. **An anchor on the first picture.** Each later clip also gets the start image (text to video: clip 1's first
    frame) as a keyframe at latent 2, inside the repeated second whose frames the join drops: it steers faces and
-   place without being shown.
+   place without being shown. (Since 2026-12-25 only the faces in it: [The action goes on](#the-action-goes-on-2026-12-25).)
 4. **The join** drops the repeated second but crossfades the picture over its last 8 frames (the two clips decode the
    same moment slightly differently), and the sound: level-matched across the switch (the second after it as loud as
    the second before, within 12 dB), crossfaded over the repeated second's last half (equal gain where the two agree,
@@ -210,6 +213,7 @@ tracks backwards in front of her at walking pace, the path stretches on ahead, s
   by quarter, with no rise after any join (after minus before each join: -0.07, +0.01, +0.01, -0.04):
   [walk60-likeness.png](long-video/continuity/walk60-likeness.png). Joins invisible (seams 0.84-1.03):
   [joins](long-video/continuity/walk60-graded-joins.jpg). So the anchor stays at full strength for every prompt.
+  (Not true for every prompt: on 2026-12-25 it brought a train and a boat back. See the next section.)
 - **What does drift on a walk:** the trees turn more autumnal and warmer over the minute (the prompt's "autumn
   leaves"), and her face drifts more than the ferry man's (0.41 to 0.28; she is small in the frame, so the number is
   low from the start). Saturation fell 52 to 38 before the join's grade, 52 to 47 after it (the cap holds it back).
@@ -222,3 +226,130 @@ tracks backwards in front of her at walking pace, the path stretches on ahead, s
 Not fixed: the fade inside each clip and its rise at the next join where it is deeper than 9 dB (raising quiet wind
 more would raise its noise), and the occasional tone in clip 1; both come from LTX's sound, not the join. One seed and
 one scene each, as before.
+
+## The action goes on (2026-12-25)
+
+Found while testing 0.9.0: clip 2 played the prompt's action again (a train that had crossed a viaduct came in a second
+time, in Fast and Best; a boat stepped back, in Fast), and in the Fast train the contrast jumped a second after the join
+(luma spread 38 to 60 at its peak). Older than 0.9.0: the video engine had not changed since 0.8.0.
+
+### What caused it
+
+Clip 2 was made again from the same clip 1, one change at a time (M5 Ultra, LTX-2.5 full path, 768×512, 24 fps, 20 s =
+2 clips joined at 10.4 s, seed 11). Contrast = luma spread per second in clip 2; seam as above (1 = no jump).
+
+| Shot | Clip 2 made with | Contrast | Seam | What it does |
+|---|---|---|---|---|
+| Train, Fast | the old way: same seed, whole first picture | 37.5 → 54.5 (57.3 at most) | 2.14 | jumps to clip 1's opening, plays it again |
+| | same seed, no first picture | 33-38 | 2.77 | the train leaves |
+| | new seed, whole first picture | 34-38 | 1.17 | a second train comes in |
+| | **new seed, no first picture** | 32-39 | 1.36 | the train leaves |
+| Train, Best | the old way | | | a second train at about 15 s |
+| | **new seed, no first picture** | 38-40 | 1.34 | the train leaves |
+| Boat, Fast | the old way | | 2.03 | the boat steps back |
+| | **new seed, no first picture** | 58-62 | 1.36 | glides on |
+| Boat, Best | **new seed, no first picture** | 76-77 | 1.45 | glides on |
+
+1. **The shared seed.** Clip 2 started from exactly the noise clip 1 started from, so with the same prompt it was
+   drawn to the same video. Together with the first picture this is also the contrast jump: either change alone removes it.
+2. **The whole first picture.** LTX copies what a keyframe shows, so it brings the opening scene back, the train at the
+   start of the bridge included. A weaker one (0.4) or one placed at its real time brought a second train as well.
+3. **The repeated prompt, a little** (see Limits). Left as it is: without the user's words clip 2 would lose an action
+   that should go on, and other wordings ("Earlier in the shot: …", "happens only once") changed nothing.
+
+### What changed
+
+- **A seed per clip**: the video's seed for clip 1, + 1 for each later clip. The same seed still gives the same
+  video, but not the one 0.9.0 made past its first clip.
+- **Only the faces of the first picture**, for clips 2 and on. `engines/faces.py` finds them (macOS's own detector) and
+  brings the picture close (the biggest face 45 % of the height, at most 3 times closer); `ContinuePipeline` keeps only
+  the keyframe tokens over them, with a margin for hair and chin, and dates them one second **before** the clip, as an
+  earlier moment of the shot. No face found: no keyframe at all.
+
+Each part was tried by itself. Face = the mean ArcFace similarity to the start image of the best 4 of 12 frames per clip
+(the best ones, because all three people turn away). Start images: the app's own samples (hiker, chef, rainy street).
+
+| 20 s, clip 2 (clip 1) | Old | New seed, no first picture | New seed, whole first picture | Its face, inside the repeated second | **Close and before the clip** |
+|---|---|---|---|---|---|
+| Hiker, Best (0.83) | 0.73, copies clip 1's head turns | 0.64 | 0.67 | 0.75 | **0.70** |
+| Chef, Fast (0.61), walks away and comes back | 0.34 | 0.22, another man | 0.66 | 0.56 | **0.78** |
+
+| 60 s, Best, clips 2 / 3 / 4 / 5 | Face |
+|---|---|
+| Hiker (clip 1: 0.83), old | 0.63 / 0.59 / 0.55 / 0.56 |
+| its face, inside the repeated second | 0.63 / 0.52 / 0.43 / 0.41 (another seed: 0.55 / 0.63 / 0.38 / 0.34) |
+| the same, three times over | 0.63 / 0.47 / 0.46 / 0.43 |
+| moved to where his head is by then | 0.64 / 0.56 / 0.52 / 0.51 |
+| before the clip | 0.65 / 0.51 / 0.60 / 0.51 (another seed: 0.64 / 0.63 / 0.54 / 0.48) |
+| **before the clip and close (now)** | **0.69 / 0.61 / 0.65 / 0.65** |
+| Rainy street (clip 1: 0.63), old | 0.14 / 0.14 / 0.23 / 0.21 |
+| before the clip | 0.15 / 0.32 / 0.14 / 0.05: her face covers 6 of the draft's 96 cells |
+| **before the clip and close (now)** | **0.21 / 0.49 / 0.54 / 0.29** |
+
+Three more faces from clip 1 beside the first one, before the clip but not close, held the hiker about as well (0.67 / 0.55 / 0.58 / 0.64). Not
+used: the later clips would need frames of clip 1 as well.
+
+### Measured in the app (final code, through the queue)
+
+| Video, 20 s | Contrast in clip 2 | Seam | Loudness clip 1 → 2 (LUFS) | Seen in the frames |
+|---|---|---|---|---|
+| Train, Fast | 38 → 33, no step (the train and its smoke leave) | 1.36 | -21.6 → -21.2 | the train leaves, the bridge stays empty |
+| Train, Best | 38-40 | 1.34 | -21.7 → -25.9 (the train is gone) | the same |
+| Boat, Fast | 58-62 | 1.36 | -53.3 → -53.0 | glides on |
+| Boat, Best | 76-77 | 1.45 | -56.0 → -54.8 | glides on |
+| Hiker, Best | 73-79 | 1.99 (1.82 to 1.99 in every version: he turns his head at the join) | -42.8 → -36.1 (a slow swell, no step; before, silent from 15 s) | walks on, same man |
+| Chef, Fast | 56-69 (57-72 in clip 1: he walks away from the camera and back) | 1.35 | -70.0 → -40.5 (clip 1 silent, as before) | goes on wiping, comes back, same man |
+
+The low-memory MLX engine shares this code: the chef there, Fast, face 0.62 → 0.72, contrast 56-68, seam 1.37.
+Sheets, before and after: [train](long-video/replay/train.jpg), [chef](long-video/replay/chef.jpg).
+
+A minute (5 clips, joined at 12.7, 24.4, 36.0 and 48.0 s, Best), the same shots with 0.9.0 and now:
+
+| 60 s | Contrast per clip | Saturation per clip | Seams | Loudness per clip (LUFS) |
+|---|---|---|---|---|
+| Hiker, before | 78 / 77 / 77 / 77 / 76 | 30 / 31 / 31 / 31 / 31 | 1.34, 1.77, 1.77, 0.87 | -47.7 / -45.7 / -41.9 / -38.6 / -39.9 |
+| Hiker, after | 78 / 77 / 76 / 72 / 69 | 30 / 30 / 32 / 32 / 31 | 1.22, 0.74, 0.82, 1.38 | -47.7 / -48.9 / -46.1 / -49.3 / -46.9 |
+| Rainy street, before | 44 / 42 / 43 / 43 / 44 | 65 / 61 / 57 / 57 / 55 | 2.18, 2.51, 3.34, 6.70 | -43.5 / -43.8 / -43.9 / -43.9 / -44.1 |
+| Rainy street, after | 44 / 39 / 41 / 46 / 40 | 64 / 64 / 64 / 60 / 60 | 2.08, 1.63, 0.75, 0.77 | -43.4 / -43.9 / -50.2 / -49.9 / -47.5 |
+| Boat, before | 60 / 60 / 55 / 41 / 44 | 17 / 21 / 20 / 18 / 19 | 1.01, 1.08, 1.03, 1.05 | -54.4 / -54.7 / -54.9 / -55.1 / -55.5 |
+| Boat, after | 60 / 60 / 54 / 54 / 56 | 17 / 20 / 20 / 25 / 32 | 1.06, 1.08, 1.03, 1.19 | -54.4 / -55.7 / -55.3 / -55.7 / -55.8 |
+
+Before, every clip was clip 1 over again: the hiker made the same head turns every 12 s, and the woman left the picture
+after each join and came back ([sheet](long-video/replay/minute.jpg), 12 moments of both). Now they go on, so the picture
+also changes more over a minute: the hill rises behind the hiker, the trees come nearer the boat.
+
+### Make the rest (2026-12-25)
+
+"Make the rest" of a stopped video used to start a new video from the kept one's last frame, with the same prompt and
+seed. It did **not** play the opening again: with another picture to start from, the shared seed did no harm. How closely
+the movement follows clip 1 at the same moment (correlation of the change over 6 frames), in six shots (train and chef;
+Fast on two seeds, Best on one): -0.010 to 0.002 with the same seed, -0.006 to 0.020 with others; clips known to replay
+score 0.14 to 0.38. But one still frame says nothing of where things move or who the person is, whatever the seed:
+
+| The rest (10 s) of a 20 s video stopped in clip 2 | Before | Now |
+|---|---|---|
+| Train, Fast, seed 11 / Fast, 42 / Best, 11 | drives backwards, all three | drives on and leaves, all three |
+| Chef, Fast, seed 7 (kept part: 0.73) | face 0.16 | **0.75** |
+| Chef, Fast, seed 21 (0.85) | 0.14 | **0.75** |
+| Chef, Best, seed 7 (0.75) | 0.20 | **0.47** |
+
+Same kept videos before and after, 768×512, 24 fps; face as above. Sheets, one frame a second:
+[train](long-video/replay/rest-train.jpg), [chef](long-video/replay/rest-chef.jpg).
+
+Now the new job names the stopped one (`params.rest_of`) and its first clip is made as the next clip of that video would
+have been: it opens on the kept video's last second (read from the finished file, and dropped from the result), sees the
+faces of the first picture, and has the next clip's seed. The same rest made twice is the same video, frame for frame.
+
+- **The sound starts fresh**, as before: a finished video holds no sound latents to go on from. It can step where the
+  two videos meet (train, Fast: -23 to -42 dB, where the old one, its train coming back, stayed at -25).
+- The picture meets about as closely as before (change at the cut ÷ the median around it: 0.8-3.7, before 0.6-5.0).
+
+### Limits
+
+- An action that ends inside a clip can start again later in that clip: a woman who crossed the picture and left at
+  14 s was followed by a second woman at 17 s. The prompt still asks for the crossing, and no wording tried stopped it; only
+  leaving the user's prompt out of clip 2 did.
+- A person whose face is not found in the first picture (turned away, very small) is held only by the last second.
+- A person who leaves the picture and comes back is the hardest case: the woman in the rain is better than before, and
+  still less like herself than the hiker, who stays in the picture.
+- One seed per scene, as before, except where a second one is given.

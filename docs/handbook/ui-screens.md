@@ -51,7 +51,7 @@ Each studio screen builds `params` by hand inside `go.onclick`. Nothing is deriv
 ### Reuse and retry are different paths
 
 - **Reuse** fills the form. `restore(form, params, sizes)` copies only keys that already exist in `form`. A `null` clears a text field (`seed` becomes `""`); a `null` for a number keeps the form's value. It then picks the shape chip.
-- **Retry** resends params without touching the form: `reusable(job.params)` minus `RETRY_DROP`. It is used by the failed-run card's "Try again" and "Use Turbo" (`studio()`), the avatar `lockCard`, the Queue's "Try again" and the Monitor (`runAgain`: "Try again" on a failed job keeps `seed`, "Run again" drops it). "Make the rest" (`video.js`) drops `RETRY_DROP` and `shape` but does not call `reusable`. `monitor.js` has its own, shorter copy of `RETRY_DROP`.
+- **Retry** resends params without touching the form: `reusable(job.params)` minus `RETRY_DROP`. It is used by the failed-run card's "Try again" and "Use Turbo" (`studio()`), the avatar `lockCard`, the Queue's "Try again" and the Monitor (`runAgain`: "Try again" on a failed job keeps `seed`, "Run again" drops it). "Make the rest" (`video.js`) drops `RETRY_DROP`, `shape` and `start_drawn`, adds `rest_of`, and does not call `reusable`. `monitor.js` has its own, shorter copy of `RETRY_DROP`.
 - `RETRY_DROP` holds values **written by the run**, not chosen by the user: identity scores, face-lock notes, `extend_note`, `duration`, `favourite`, `long_note`, `kept_clips`, `segments`, and the `strength_changes` mark. The list is not complete: runs also write `low_memory`, `scale_used` and `start_drawn` (see Gotchas). `lockCard` additionally drops `seed` (and, when the app drew the start frame, `image` and `start_drawn`) so a new one is drawn.
 - `reusable()` exists because jobs made before 2026-12-20 stored `strength` as the share of the photo **kept**. The server now marks jobs with `strength_changes`; unmarked ones with a start `image` are turned over (`1 - strength`, minimum 0.1) so the slider means "How much changes".
 
@@ -110,7 +110,8 @@ No test compares these pairs. Change both sides together (`tests/test_api.py` ch
 | Use in Face Swap, Animate, Edit, Refine | `useIn` calls `POST /api/jobs/{id}/use?index=` (the server copies the file into uploads), then opens the screen. Animate sets `image` and the "Original" shape and leaves Video's prompt box as it was; Refine sets `image`, `strength` 0.55, the old prompt and size; Edit sets `edit_image` with an empty prompt; Face Swap sets `target`. |
 | Upscale ×2/×4, Remove background | `useResult`, then submit `upscale` / `remove_background` with `image` (the upload name). Starts at once; you stay on the screen. |
 | Extend | Panel in `extend.js`. Uses the first **installed** model with feature `extend`, not the Image screen's model. Sends `{image, extend: {shape}, prompt, source_prompt}`. |
-| Continue clip, Make the rest | `api.frameOf(jobId, index, "last" or seconds)`, then a new video from that frame. It does not join onto the old file. |
+| Continue clip | `api.frameOf(jobId, index, "last" or seconds)`, then a new video from that frame. It does not join onto the old file. |
+| Make the rest | The same call for the picture shown while it runs, and `params.rest_of` = the stopped job's id: the server goes on from its last second and its faces. A video of its own, not joined onto the old file. |
 | Reuse settings, Gallery "Open in <screen>" | Fill the form; overwrites an unsent draft. |
 
 Upscales, cut-outs and extends are "derived": Image's result toolbar offers no "Reuse settings" for them, and Image's `reuse` returns early for them.
