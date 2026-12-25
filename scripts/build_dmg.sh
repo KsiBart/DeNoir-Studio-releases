@@ -15,7 +15,7 @@ BUNDLE_ID=$(.venv/bin/python -c "from atelier import config; print(config.BRAND[
 PREVIOUS=$(.venv/bin/python -c "from atelier import config; print(':'.join(config.BRAND.get('previous_names', [])))")
 DMG="dist/${NAME// /-}.dmg"
 VERSION=$(git show "$REF:pyproject.toml" | sed -n 's/^version = "\(.*\)"/\1/p')
-REPO=$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')
+REPO=$(.venv/bin/python -c "from atelier import updates; print(updates.REPO)")  # where this copy looks for updates
 UV=$(command -v uv) || { echo "build_dmg: uv not found" >&2; exit 1; }
 [[ -f build/AppIcon.icns ]] || scripts/build_icons.sh --from-png
 

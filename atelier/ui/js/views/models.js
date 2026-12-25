@@ -3,7 +3,7 @@
 // Mac… live in each row's ⋯. With nothing installed it opens on a starter set instead.
 
 import { api, brandName, jobsOf, state, subscribe } from "../store.js";
-import { button, confirmSheet, fmt, friendlyError, gbs, icon, ICONS, kindLabel, moreMenu, pill, waitingIndex } from "../kit.js";
+import { button, confirmSheet, fmt, friendlyError, gbs, icon, ICONS, kindLabel, moreMenu, pill, tooBig, waitingIndex } from "../kit.js";
 import { h, toast } from "../ui.js";
 import { heldModel, jobDetail, jobTitle } from "./monitor.js";
 
@@ -13,9 +13,9 @@ const ICON = {
   folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
   tools: svg('<path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="9" r="2"/><circle cx="12" cy="15" r="2"/><circle cx="18" cy="8" r="2"/>'),
 };
-const GROUPS = [["Image", ICONS.image, ["image"]], ["Video", ICONS.video, ["video"]], ["Tools for your results", ICON.tools, ["upscale", "remove_background", "faceswap"]]];
+const GROUPS = [["Image", ICONS.image, ["image", "control"]], ["Video", ICONS.video, ["video"]], ["Tools for your results", ICON.tools, ["upscale", "remove_background", "faceswap"]]];
 // the screens each model makes work
-const USED_BY = { "qwen-image-2.1": "Image, Avatars", "qwen-image-2.1-turbo": "Image", "ltx-2.5": "Video", "seedvr2-7b": "Upscale",
+const USED_BY = { "qwen-image-2.1": "Image, Avatars", "qwen-image-2.1-turbo": "Image", "ltx-2.5": "Video", "z-image": "Image", "seedvr2-7b": "Upscale",
   birefnet: "Remove background", facefusion: "Face Swap, Avatars" };
 const SCREENS = { image: "Image", video: "Video", faceswap: "Face Swap", avatars: "Avatars", gallery: "Gallery" };
 // first run: the starter set (checked) and what each one is for
@@ -24,12 +24,14 @@ const ESSENTIALS = [["qwen-image-2.1-turbo", "Image · fast drafts, ready first"
 const ALSO = { "qwen-image-2.1": "Best quality", "ltx-2.5": "Video with sound" };
 const PICTURES = [["qwen-image-2.1", "Image"], ["birefnet", "Remove background"], ["seedvr2-7b", "Upscale ×4"], ["ltx-2.5", "Video"]];
 
-const thumb = (id, cls = "mdl-thumb") => h("img", { class: cls, src: `assets/models/${id}.jpg`, alt: "", loading: "lazy" });
+// a model without its picture yet (FLUX.2 klein 4B, Z-Image Turbo) shows the empty tile, not a broken-image icon
+const thumb = (id, cls = "mdl-thumb") => h("img", { class: cls, src: `assets/models/${id}.jpg`, alt: "", loading: "lazy", onerror: (e) => e.target.replaceWith(h("div", { class: cls, "aria-hidden": "true" })) });
 const openUrl = (url) => h("a", { href: url, target: "_blank", rel: "noopener" }).click();
 const minutes = (bytes, bps) => { const m = bytes / bps / 60; return m < 1.5 ? "about a minute" : m < 90 ? `about ${Math.round(m)} min` : `about ${Math.round(m / 60)} h`; };
 
 // Jobs that need a model: its own, or the image model an avatar step draws with
-const usesModel = (j, id) => j.model === id || j.params?.image_model === id;
+const usedBy = (m) => USED_BY[m.id] || (m.kind === "control" ? "Image" : kindLabel(m.kind)); // the control add-on works on the Image screen
+const usesModel = (j, id) => j.model === id || (!!j.params?.control && state.models.find((m) => m.id === id)?.kind === "control") || j.params?.image_model === id;
 const active = (id) => [...state.jobs.values()].filter((j) => (j.state === "queued" || j.state === "running") && usesModel(j, id))
   .sort((a, b) => (a.state === "running" ? 0 : waitingIndex(a)) - (b.state === "running" ? 0 : waitingIndex(b))); // running, then Waiting #1, #2…
 // "used 2 h ago", "used today", "used yesterday", "used 3 Dec", "never used"
@@ -70,7 +72,7 @@ const ready = new Map(); // model id -> when it landed while the app was open: "
 const starterIds = new Set(); // picked in the first-run starter: "Ready · you came from the essentials"
 const READY_FOR = 600;
 const MAKE = { image: ["make images", "image"], video: ["make videos", "video"], faceswap: ["swap faces", "faceswap"],
-  upscale: ["upscale results", "image"], remove_background: ["remove backgrounds", "image"] };
+  upscale: ["upscale results", "image"], remove_background: ["remove backgrounds", "image"], control: ["follow a photo's pose or depth with Z-Image Turbo", "image"] };
 const SCREEN_NAME = { image: "Image", video: "Video", faceswap: "Face Swap" };
 const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>';
 const going = () => state.models.filter((m) => m.status.state === "downloading");
@@ -83,7 +85,7 @@ subscribe((w) => {
   for (const m of state.models) if (m.status.state === "downloading") measure(m); else speeds.delete(m.id);
   if (!was) return; // the first list after launch: nothing landed just now
   for (const m of state.models) {
-    if (m.status.state !== "installed" || !["downloading", "paused"].includes(was.get(m.id))) continue;
+    if (m.status.state !== "installed" || m.status.error || !["downloading", "paused"].includes(was.get(m.id))) continue;
     ready.set(m.id, Date.now() / 1000);
     const [what, screen] = MAKE[m.kind] || ["use it", "models"], others = going().length;
     toast(h("span", { class: "toast-model" }, h("span", { class: "toast-ok", html: CHECK }),
@@ -144,7 +146,7 @@ export function modelsView() {
   function renderCheck() {
     const u = state.updates?.models;
     if (checking) return (checkNote.textContent = "Checking…");
-    if (!u?.checked) return (checkNote.textContent = "");
+    if (!u?.checked) return (checkNote.textContent = u?.errors?.length ? "Couldn't reach the publishers" : "");
     const n = Object.keys(u.models || {}).length, news = u.new?.length || 0;
     const found = n ? `${n} ${n === 1 ? "update" : "updates"} ready` : news ? `${news} new from publishers` : u.errors?.length ? "couldn't reach every publisher" : "all up to date";
     checkNote.textContent = `Checked ${fmt.date(u.checked)} · ${found}`;
@@ -170,14 +172,14 @@ export function modelsView() {
       h("div", { class: "bar mdl-diskbar", role: "img", "aria-label": disk ? `Models use ${gbs(used)} GB, ${gbs(disk.free)} GB free` : "Models drive" },
         h("i", { style: `width:${all ? (used / all) * 100 : 0}%` }), fetched > 0 && all > 0 && h("i", { class: "going", style: `width:${(fetched / all) * 100}%` })),
       h("span", { class: "mdl-muted" }, disk ? `Models folder · ${disk.volume} · ${gbs(disk.free)} GB free` : ""),
-      dl?.n ? button("secondary", "Pause all", { compact: true, title: "Pause every download; Resume goes on where it stopped",
+      dl?.n ? button("secondary", "Pause all", { compact: true, title: "Pause every download. Finished files are kept; the file in progress starts again",
         onClick: () => Promise.all(going().filter((x) => x.repo).map((x) => api.pauseModel(x.id))).then(() => api.models()).catch((e) => toast(e.message, true)) })
         : button("secondary", "Show in Finder", { icon: ICON.folder, compact: true, title: "Open the models folder", onClick: () => api.open("models").catch((e) => toast(e.message, true)) }));
   }
 
   // ---- one row per model ----------------------------------------------------------------------------------------
   function row(m) {
-    const s = m.status, st = s.state, update = st === "installed" && m.update, mem = st === "installed" && inMemory(m);
+    const s = m.status, st = s.state, failed = st === "installed" && s.error, update = st === "installed" && m.update, mem = st === "installed" && inMemory(m);
     const size = `${gbs(m.size_gb * 1e9)} GB`;
     const run = (p) => p.then(() => api.models()).catch((e) => toast(e.message, true));
     const install = () => run(api.install(m.id));
@@ -206,6 +208,11 @@ export function modelsView() {
       status = pill("error", { tone: "err", label: "Download stopped" });
       detail = h("span", { class: "mdl-err" }, err.text);
       acts = [button("secondary", "Resume", { onClick: install }), err.full && h("a", { class: "bt bt-quiet", href: "#settings" }, "Change folder…")];
+    } else if (failed) { // an update that failed: the installed files are untouched
+      const err = downloadError(m);
+      status = pill("update-error", { tone: "warn", label: "Update stopped" });
+      detail = h("span", { class: "mdl-err" }, `${err.text} The installed version still works.`);
+      acts = [button("secondary", "Resume", { onClick: install }), button("quiet", "Later", { onClick: () => run(api.laterModel(m.id)) })];
     } else if (update) {
       status = pill("update", { tone: "ok", label: "Update ready" });
       detail = h("span", {}, "The publisher updated these weights · ", h("a", { class: "mdl-link", href: update.url, target: "_blank", rel: "noopener" }, "What changed ↗"));
@@ -229,6 +236,17 @@ export function modelsView() {
       detail = [from?.id === m.id ? `You came from ${SCREENS[from.screen] || from.screen}` : m.description.replace(/\.$/, ""), `${minutes(need, typicalBps())} to download`, disk && `${gbs(Math.max(0, disk.free - need))} GB free after`].filter(Boolean).join(" · ");
       acts = [button("secondary", `Install · ${size}`, { icon: "download", onClick: install })];
     }
+    // a model this Mac cannot hold (fits on /api/models): its requirement instead of the download time, Install off;
+    // installed, it keeps Remove from Mac (in More) and says why Image or Video will not run it
+    if (tooBig(m) && (st === "available" || (st === "installed" && !update && !failed))) {
+      detail = [m.description.replace(/\.$/, ""), tooBig(m)].join(" · ");
+      if (st === "available") acts = [button("secondary", `Install · ${size}`, { icon: "download", disabled: true, title: tooBig(m) })];
+    }
+    // an update kept the version before for a job and the app quit before it could go: the space, and the way to free it
+    if (st === "installed" && !update && !failed && m.old_bytes >= 1e7) {
+      detail = h("span", {}, `Old version files: ${gbs(m.old_bytes)} GB · `,
+        h("button", { type: "button", class: "mdl-link", title: "Delete the files of the version before this one", onclick: () => removeOld(m) }, "Remove"));
+    }
 
     const more = moreMenu(() => [
       mem && { label: "Unload from memory", kbd: mem.memory ? `frees ${memGb(mem.memory)}` : "", run: () => api.unloadEngine(mem.name).then(() => toast(`${m.name} unloaded from memory`)).catch((e) => toast(`Couldn't unload ${m.name}: ${e.message}`, true)) },
@@ -243,7 +261,7 @@ export function modelsView() {
     const el = h("div", { class: `mdl-row${from?.id === m.id ? " sel" : ""}`, "data-id": m.id, role: "listitem", "aria-label": m.name },
       thumb(m.id),
       h("div", { class: "mdl-main" }, h("h3", {}, m.name), bar, h("p", {}, detail)),
-      h("span", { class: "mdl-uses" }, h("b", {}, USED_BY[m.id] || kindLabel(m.kind)), st === "installed" && h("span", {}, isReady(m) ? "just installed" : usedText(m.id))),
+      h("span", { class: "mdl-uses" }, h("b", {}, usedBy(m)), st === "installed" && h("span", {}, isReady(m) ? "just installed" : usedText(m.id))),
       h("span", { class: "mdl-size" }, sizeText),
       h("span", { class: "mdl-state" }, status),
       h("div", { class: "mdl-acts" }, acts.filter(Boolean), more));
@@ -260,7 +278,7 @@ export function modelsView() {
       h("ul", { class: "mdl-sheet-jobs" }, jobs.map((j) => h("li", {}, h("span", {}, [jobTitle(j), jobDetail(j)].filter(Boolean).join(" · ")),
         h("span", { class: "mdl-muted" }, j.state === "running" ? "Running" : `Waiting #${waitingIndex(j)}`))))];
     const ok = await confirmSheet({ title: `Remove ${m.name} from this Mac?`, ok: n ? `Remove and stop ${n} ${n === 1 ? "job" : "jobs"}` : "Remove from Mac", extra,
-      text: `This deletes its ${size} of weights. ${(USED_BY[m.id] || kindLabel(m.kind)).replace(", ", " and ")} will need it installed again, a ${size} download. Your results stay.` });
+      text: `This deletes its ${size} of weights. ${usedBy(m).replace(", ", " and ")} will need it installed again, a ${size} download. Your results stay.` });
     if (!ok) return;
     try {
       if (n) {
@@ -269,6 +287,18 @@ export function modelsView() {
       }
       const r = await api.removeModel(m.id);
       toast(`${m.name} removed${r.freed >= 1e7 ? ` · ${gbs(r.freed)} GB freed` : ""}${n ? ` · ${n} ${n === 1 ? "job" : "jobs"} stopped` : ""}`);
+      refreshDisk();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function removeOld(m) {
+    const size = `${gbs(m.old_bytes)} GB`;
+    const ok = await confirmSheet({ title: `Remove old version files of ${m.name}?`, ok: `Remove ${size}`,
+      text: `An update kept the version before for a job that was using it. The installed version doesn't use these ${size}; ${m.name} keeps working.` });
+    if (!ok) return;
+    try {
+      const r = await api.removeOldFiles(m.id);
+      toast(`Old version files of ${m.name} removed · ${gbs(r.freed)} GB freed`);
       refreshDisk();
     } catch (e) { toast(e.message, true); }
   }
@@ -296,7 +326,8 @@ export function modelsView() {
     };
     const opts = pick.map(([id, meta]) => {
       const m = byId[id];
-      const box = h("input", { type: "checkbox", checked: checked.has(id), "aria-describedby": `mdl-opt-${id}`,
+      if (tooBig(m)) { checked.delete(id); meta = tooBig(m); } // never picked for a Mac that cannot hold it
+      const box = h("input", { type: "checkbox", checked: checked.has(id), disabled: !!tooBig(m), "aria-describedby": `mdl-opt-${id}`,
         onchange: () => { box.checked ? checked.add(id) : checked.delete(id); opt.classList.toggle("on", box.checked); sum(); } });
       const opt = h("label", { class: `mdl-opt${checked.has(id) ? " on" : ""}` }, box,
         h("span", { class: "mdl-opt-text" }, h("b", {}, m.name), h("small", { id: `mdl-opt-${id}` }, meta)),
@@ -318,7 +349,7 @@ export function modelsView() {
       also.length > 0 && h("h2", { class: "mdl-lbl" }, "Also available"),
       also.length > 0 && h("div", { class: "mdl-also" }, also.map((m) => h("div", { class: "mdl-also-card" }, thumb(m.id),
         h("div", { class: "mdl-main" }, h("h3", {}, m.name), h("p", {}, ALSO[m.id])),
-        button("secondary", `Install · ${gbs(m.size_gb * 1e9)} GB`, { onClick: () => api.install(m.id).catch((e) => toast(e.message, true)) })))),
+        button("secondary", `Install · ${gbs(m.size_gb * 1e9)} GB`, { disabled: !!tooBig(m), title: tooBig(m) || null, onClick: () => api.install(m.id).catch((e) => toast(e.message, true)) })))),
     ];
   }
 
@@ -354,7 +385,7 @@ export function modelsView() {
     }
     // The list's layout is rebuilt only when it changes; otherwise only the rows (and the drive) whose content changed are
     // swapped, so an open ⋯ menu keeps its button and a progress tick leaves the other rows alone.
-    const rowKey = (m) => JSON.stringify([m.status, m.update, disk?.free, m.status.state === "downloading" && speeds.get(m.id)?.bps,
+    const rowKey = (m) => JSON.stringify([m.status, m.update, m.old_bytes, disk?.free, m.status.state === "downloading" && speeds.get(m.id)?.bps,
       m.status.state === "installed" && [inMemory(m)?.memory, usedText(m.id), isReady(m)]]);
     const news$ = news();
     const layout = `list:${state.models.map((m) => m.id).join()}:${news$?.textContent || ""}`;

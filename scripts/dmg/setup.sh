@@ -7,6 +7,7 @@ APP=$SUPPORT/app
 mkdir -p "$APP"
 
 echo "STEP 1 3 Unpacking $NAME $VERSION"
+rm -rf "$SUPPORT/.app-update"  # an in-app update that was cut off: its way back must not undo this install (atelier/updates.py)
 # keep .venv: a reinstall or a newer DMG then only downloads what changed
 find "$APP" -mindepth 1 -maxdepth 1 ! -name .venv -exec rm -rf {} +
 tar -xzf "$RES/payload.tar.gz" -C "$APP"

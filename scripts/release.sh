@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Release the app (name from atelier/ui/brand/brand.json): bump the version, tag, publish a GitHub release. Every installed copy offers it in
+# Release the app (name from atelier/ui/brand/brand.json): bump the version, tag, publish a GitHub release (in the
+# brand's releases_repo when the code's own repository is private; see scripts/publish_snapshot.sh). Every installed copy offers it in
 # Settings → Updates within 6 hours. Run from a clean, pushed main.
 #
 #   scripts/release.sh <patch|minor|major>                        dry run: checks + tests, shows the new version
@@ -14,7 +15,8 @@ fail() { echo "release: $1" >&2; exit 1; }
 
 BUMP=$1 MODE=$2 NOTES=$3
 [[ $BUMP == (patch|minor|major) ]] || fail "usage: scripts/release.sh <patch|minor|major> [--publish NOTES.md]"
-REPO=$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')
+SOURCE=$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')
+REPO=$(.venv/bin/python -c "from atelier import updates; print(updates.REPO)")  # the release goes here; public when SOURCE is private
 CUR=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
 IFS=. read MA MI PA <<< "$CUR"
 case $BUMP in
@@ -46,6 +48,7 @@ uv lock -q && uv sync -q  # this copy reports the new version too, so it never o
 git commit -qam "Release v$NEW"
 git tag "v$NEW"
 git push -q origin main "v$NEW"
+[[ $REPO == $SOURCE ]] || scripts/publish_snapshot.sh "v$NEW"  # the tag's files as one commit in the releases repository
 NAME=$(.venv/bin/python -c "from atelier import config; print(config.DISPLAY_NAME)")
 gh release create "v$NEW" -R "$REPO" --title "$NAME $NEW" --notes-file "$NOTES"
 scripts/build_dmg.sh "v$NEW"

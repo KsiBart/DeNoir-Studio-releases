@@ -12,7 +12,8 @@ import { h, mediaUrl, toast } from "../ui.js";
 
 const FRAMES = [["21:9", 21 / 9], ["16:9", 16 / 9], ["4:3", 4 / 3], ["1:1", 1], ["3:4", 3 / 4], ["9:16", 9 / 16], ["margin", null]];
 const MARGIN = 0.125; // outpaint.MARGIN: each side grows by an eighth
-const MODELS = ["qwen-image-2.1", "qwen-image-2.1-turbo"]; // the full model first: better borders
+// the image models that can extend (Model.features), in the catalog's order: the full model first, better borders
+const extenders = () => state.models.filter((m) => m.kind === "image" && m.features?.includes("extend"));
 const FIRST_GUESS = 50; // seconds for one extend before any ran here (one try ~42 s on an M5 Ultra, ARCHITECTURE "Extend")
 
 // outpaint.canvas: (canvas width, height, x, y of the original), or null when the picture already has that shape
@@ -47,7 +48,7 @@ export function extendButton(job, index = 0) {
     attrs: { "aria-haspopup": "dialog", "aria-expanded": "false" } });
   const pop = h("div", { class: "extend-pop", role: "dialog", "aria-label": "Extend picture", hidden: true });
   let size = null, shape = null, overlay = null, anchor = btn, bar = null, composer = null;
-  const model = () => MODELS.find((id) => state.models.find((m) => m.id === id)?.status.state === "installed");
+  const model = () => extenders().find((m) => m.status.state === "installed")?.id; // never the Image screen's model: it may not extend
   const target = () => anchor.closest(".lightbox")?.querySelector(".media") || anchor.closest(".canvas")?.querySelector(".stage");
   const sizer = new ResizeObserver(() => place()); // the stage shrinks when the panel docks under it
 
@@ -92,7 +93,7 @@ export function extendButton(job, index = 0) {
     }));
     go.disabled = !m || !f;
     const busy = queueLine();
-    note.replaceChildren(...(!m ? ["Install Qwen-Image 2.1 in Models to extend pictures"] : !f ? ["Pick a frame"]
+    note.replaceChildren(...(!m ? [`Install ${extenders()[0]?.name || "an image model that extends"} in Models to extend pictures`] : !f ? ["Pick a frame"]
       : [`${f[0]}×${f[1]} · ${modelName(m)} · `, busy || h("b", {}, about()), " · joins the strip as “Extended”"]));
     pop.replaceChildren(
       h("div", { class: "pop-head" }, h("b", {}, "Extend picture"), h("span", {}, "The scene continues into the dashed area · the original stays untouched"),

@@ -22,7 +22,7 @@ while :; do
   (( age > 60 )) && break
   echo "owner busy (${age}s ago), waiting"; sleep 60
 done
-~/Documents/atelier-design/tools/dev/mem-ok.sh $peak || { echo "mem-ok failed"; exit 3; }
+~/Documents/denoir-design/tools/dev/mem-ok.sh $peak || { echo "mem-ok failed"; exit 3; }
 base=$(avail)
 out=$D/${LOG_NAME:-$name}.log
 cd $WT

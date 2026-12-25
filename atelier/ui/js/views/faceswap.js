@@ -1,6 +1,6 @@
 import { api, jobsOf, state, subscribe } from "../store.js";
 import { button, fmt, icon, kindLabel, makeRow, missingModel, modelName, openMenu, queueLine, stopButton, switchRow, timeLeft, waitingIndex } from "../kit.js";
-import { duration, h, hasGallery, isVideo, lightbox, mediaUrl, pct, pickedFrom, pickFromGallery, toast } from "../ui.js";
+import { duration, h, hasGallery, isVideo, lightbox, mediaUrl, pct, pickedFrom, pickFromGallery, refuseFile, toast } from "../ui.js";
 import { openQueue } from "./queue.js";
 import { ago, generate, modelPicker, restore, studio } from "./studio.js";
 
@@ -57,7 +57,9 @@ function pickCard({ label, key, accept, empty }) {
   const choose = () => input.click();
   const take = async (file) => {
     if (!file) return;
-    if (key === "source" && !file.type.startsWith("image/")) return toast("The face needs to be a photo", true);
+    const bad = await refuseFile(file, { video: key === "target" });
+    if (bad) { input.value = ""; return toast(bad, true); }
+    if (key === "source" && file.type.startsWith("video/")) return toast("The face needs to be a photo", true);
     show(URL.createObjectURL(file), file.type.startsWith("video/"), "Uploading…");
     try {
       const { name } = await api.upload(file);

@@ -2,7 +2,7 @@
 
 import { api, state, subscribe, teamOf } from "../store.js";
 import { button, closeEsc, contextMenu, emptyState, fmt, friendlyError, icon, likeness as inWords, moreMenu, pill, rovingFocus, runName, stopButton, timeLeft } from "../kit.js";
-import { galleryLink, h, mediaUrl, pct, toast } from "../ui.js";
+import { galleryLink, h, mediaUrl, pct, refuseFile, toast } from "../ui.js";
 import { useAvatarInImage } from "./image.js";
 import { useAvatarInVideo } from "./video.js";
 import { showPersonInGallery } from "./gallery.js";
@@ -89,9 +89,13 @@ function openSheet(tab) {
 
   // the photos: each labelled with who is in it (Person 1, 2…), then "Add photo" (click or drop, up to four)
   const addPhotos = async (files) => { // files, or upload names picked from the Gallery
-    const room = MAX_PHOTOS - form.photos.length;
-    const take = [...files].filter((f) => typeof f === "string" || f.type.startsWith("image/")).slice(0, room);
+    files = [...files]; // a drop's own list is empty once its event is over
+    const why = await Promise.all(files.map((f) => (typeof f === "string" ? "" : refuseFile(f))));
+    if (why.some(Boolean)) toast(why.find(Boolean), true); // said, not skipped without a word; the photos among them still go in
+    const room = MAX_PHOTOS - form.photos.length; // now, not before the wait: another drop may have filled it
+    const take = files.filter((f, i) => !why[i]).slice(0, Math.max(0, room));
     if (!take.length) return;
+    if (adding) return toast("The photos before these are still being added. Try again in a moment.", true);
     adding = true;
     render();
     try {
@@ -384,9 +388,13 @@ function openAvatar(id, { at = 0 } = {}) {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); dlg.querySelector(".av-view-acts .bt-primary")?.click(); }
   };
   const addPhotos = async (a, files) => { // files, or upload names picked from the Gallery
-    const room = MAX_PHOTOS - (a.sources || []).filter((x) => x.person).length;
-    const take = [...files].filter((f) => typeof f === "string" || f.type.startsWith("image/")).slice(0, room);
+    files = [...files]; // a drop's own list is empty once its event is over
+    const why = await Promise.all(files.map((f) => (typeof f === "string" ? "" : refuseFile(f))));
+    if (why.some(Boolean)) toast(why.find(Boolean), true); // said, not skipped without a word; the photos among them still go in
+    const room = MAX_PHOTOS - (a.sources || []).filter((x) => x.person).length; // now, not before the wait: another drop may have filled it
+    const take = files.filter((f, i) => !why[i]).slice(0, Math.max(0, room));
     if (!take.length) return;
+    if (adding) return toast("The photos before these are still being added. Try again in a moment.", true);
     adding = true;
     render();
     try {

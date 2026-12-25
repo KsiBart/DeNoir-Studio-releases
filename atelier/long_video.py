@@ -108,8 +108,15 @@ def run(job, model, params: dict, clip, progress) -> list[Path]:
             if not anchor:  # text to video: clip 1's first frame is who and where
                 from . import posters
 
-                made = anchor = f".{uuid.uuid4().hex[:12]}.png"
-                posters.frame(part, 0).save(config.UPLOADS / anchor)
+                name = f".{uuid.uuid4().hex[:12]}.png"
+                try:
+                    posters.frame(part, 0).save(config.UPLOADS / name)
+                    made = anchor = name
+                except Exception:  # noqa: BLE001 - the anchor only helps the likeness: the clips still continue from the tail
+                    from .crashlog import log
+
+                    log.warning("job %s: no anchor frame, going on without it", job.id, exc_info=True)
+                    (config.UPLOADS / name).unlink(missing_ok=True)
             if tail:
                 tail.unlink(missing_ok=True)
             tail = config.UPLOADS / f".{uuid.uuid4().hex[:12]}.npz"  # the engine's own frames and sound, never through a codec
@@ -132,8 +139,14 @@ def run(job, model, params: dict, clip, progress) -> list[Path]:
     out = engines.output_path(job, "mp4")
     try:
         if not note:
-            progress(0.98, "Joining clips")
+            try:
+                progress(0.98, "Joining clips")
+            except Cancelled:  # Stop after the last clip was made: nothing is left to stop, keep the whole video
+                pass
         join(parts, out, fps, engines.overlap(fps))
+    except BaseException:  # no half video in outputs (as ltx_video's _removed_on_failure)
+        out.unlink(missing_ok=True)
+        raise
     finally:
         for part in parts:
             part.unlink(missing_ok=True)

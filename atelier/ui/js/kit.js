@@ -231,6 +231,8 @@ export const kindLabel = (kind) => KINDS[kind] || kind || "Job";
 // Disk space in decimal GB, as Finder and the model catalog count it: "13.3", "0.44", "812" (memory stays binary, as Activity Monitor)
 export const gbs = (bytes) => { const g = bytes / 1e9; return num(g, g >= 10 ? 0 : g < 1 ? 2 : 1); }; // as fmt.bytes: "2.4", "13", "0.44"
 export const modelName = (id) => state.models.find((m) => m.id === id)?.name || id || "";
+// a model this Mac cannot hold (/api/models fits / needs_gb, memory.fits): "" when it fits, else the reason in words
+export const tooBig = (m) => (m?.fits === false ? `Needs a Mac with ${m.needs_gb} GB of memory` : "");
 
 // ---- result toolbar -------------------------------------------------------------------------------------------
 export function captionText(job, index = 0) {

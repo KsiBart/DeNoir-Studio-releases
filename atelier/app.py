@@ -12,9 +12,15 @@ import time
 import urllib.request
 from pathlib import Path
 
-import uvicorn
+from . import updates
 
-from . import config, crashlog, network, updates  # config sets HF_HUB_CACHE before any engine imports
+if __name__ == "__main__" and updates.recover():  # first: an update cut off midway may have left uvicorn itself out of step
+    os.environ[updates.RESTARTED] = "1"  # once per start, whatever happens
+    os.execv(sys.executable, [sys.executable, "-m", "atelier.app", *sys.argv[1:]])  # the code just put back, not this one
+
+import uvicorn  # noqa: E402  (nothing outside the standard library above this line)
+
+from . import config, crashlog, network  # noqa: E402  # config sets HF_HUB_CACHE before any engine imports
 
 
 def _serve(port: int) -> uvicorn.Server:
@@ -55,6 +61,7 @@ def _announce(port: int):
 
 def main():
     crashlog.start(updates.current())
+    config.register_copy()  # other copies see this one (config.other_copies), however it was started
     chosen = config.settings()["port"]
     port = network.free_port(chosen or 7860)  # a chosen port too: another app on 127.0.0.1 would get this Mac's own requests
     if chosen and port != chosen:

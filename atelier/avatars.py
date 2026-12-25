@@ -28,6 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from . import config, models
+from .jobs import Cancelled
 from .engines import facefusion, output_path
 
 DIR = config.HOME / "avatars"
@@ -187,21 +188,28 @@ PICTURE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".avif", ".g
 
 def set_refs(a: dict, photos: list[Path], found: list[dict] | None = None) -> dict:
     """Replace the references with these pictures (copied in, so deleting the uploads or results never breaks it).
-    `found`: their embeddings, if already measured. Also cuts the face out of the first one for cards and pickers."""
-    d = _path(a["id"])
-    for old in a["refs"]:
-        (d / old).unlink(missing_ok=True)
-    a["refs"] = []
-    for i, p in enumerate(photos[:MAX_REFS]):
-        ext = p.suffix.lower() if p.suffix.lower() in PICTURE_EXTS else ".png"  # an upload's '.html' must not be served as a page
-        name = f"ref-{i}-{uuid.uuid4().hex[:6]}{ext}"  # a new name each time: no stale picture in a cache
-        shutil.copy(p, d / name)
-        a["refs"].append(name)
-    found = found or embed([d / r for r in a["refs"]])
-    a["embedding"], a["state"], a["error"] = _mean([e["embedding"] for e in found if e["embedding"]]), "ready", None
-    a["portraits"] = _portraits([d / r for r in a["refs"]], found)
-    _thumb(a, d / a["refs"][0], found[0].get("box") if found else None)
-    return _save(a)
+    `found`: their embeddings, if already measured. Also cuts the face out of the first one for cards and pickers.
+    The old references go last, once the new ones are saved: a full disk half way leaves the avatar as it was."""
+    d, old, new = _path(a["id"]), [*a["refs"], *([a["thumb"]] if a.get("thumb") else [])], []
+    a["thumb"] = None  # _thumb would delete the old one before the new record is saved
+    try:
+        for i, p in enumerate(photos[:MAX_REFS]):
+            ext = p.suffix.lower() if p.suffix.lower() in PICTURE_EXTS else ".png"  # an upload's '.html' must not be served as a page
+            new.append(f"ref-{i}-{uuid.uuid4().hex[:6]}{ext}")  # a new name each time: no stale picture in a cache
+            shutil.copy(p, d / new[-1])
+        found = found or embed([d / r for r in new])
+        a["refs"] = new
+        a["embedding"], a["state"], a["error"] = _mean([e["embedding"] for e in found if e["embedding"]]), "ready", None
+        a["portraits"] = _portraits([d / r for r in new], found)
+        _thumb(a, d / new[0], found[0].get("box") if found else None)
+        a = _save(a)
+    except BaseException:
+        for name in [*new, *([a["thumb"]] if a["thumb"] else [])]:
+            (d / name).unlink(missing_ok=True)
+        raise
+    for name in old:
+        (d / name).unlink(missing_ok=True)
+    return a
 
 
 def _thumb(a: dict, picture: Path, box: list | None) -> None:
@@ -370,11 +378,17 @@ def pair(faces: list[list[float]], team_: list[dict]) -> dict[str, int]:
     ids = [a["id"] for a in team_ if a.get("embedding")]
     emb = {a["id"]: np.array(a["embedding"]) for a in team_ if a.get("embedding")}
     best, pick = -1.0, ()
-    for perm in permutations(range(len(faces)), min(len(ids), len(faces))):
-        total = sum(float(np.dot(emb[i], faces[j])) for i, j in zip(ids, perm))
+    if len(faces) >= len(ids):  # every avatar can have a face: try each order of the faces
+        options = [(ids, perm) for perm in permutations(range(len(faces)), len(ids))]
+    else:  # fewer faces than avatars (a picture of some of the team): try which avatars they are
+        options = [(who, tuple(range(len(faces)))) for who in permutations(ids, len(faces))]
+    for who, perm in options:
+        total = sum(float(np.dot(emb[i], faces[j])) for i, j in zip(who, perm))
         if total > best:
-            best, pick = total, perm
-    return {i: j for i, j in zip(ids, pick) if float(np.dot(emb[i], faces[j])) >= 0.25}
+            best, pick = total, (who, perm)
+    if not pick:
+        return {}
+    return {i: j for i, j in zip(*pick) if float(np.dot(emb[i], faces[j])) >= 0.25}
 
 
 def _lock_one(team_: list[dict], f: Path, step, progress, enhance: bool, notes: list, video: bool, per_face: bool) -> None:
@@ -388,7 +402,7 @@ def _lock_one(team_: list[dict], f: Path, step, progress, enhance: bool, notes: 
     said = len(notes)
     try:
         good = set() if video else _good_faces(team_, raw)
-        if not per_face and team_[0]["id"] in good:
+        if all(a["id"] in good for a in (team_ if per_face else team_[:1])):
             alike = True
             return
         if not per_face:
@@ -414,7 +428,10 @@ def _lock_one(team_: list[dict], f: Path, step, progress, enhance: bool, notes: 
             work = out
         if work != raw:
             work.replace(f)
-    except Exception as e:  # not Cancelled: a lock that fails keeps the result as generated, and says so
+    except Cancelled:  # the run stops; the finally below puts the picture back as generated
+        f.unlink(missing_ok=True)  # FaceFusion may have been stopped half way through writing it
+        raise
+    except Exception as e:  # a lock that fails keeps the result as generated, and says so
         f.unlink(missing_ok=True)
         notes.append(f"Face not locked · {facefusion.lock_reason(e)}")
     finally:
@@ -456,6 +473,15 @@ def run(job, step, progress) -> list[Path]:
     """Runs an avatar job: kind "avatar" (make the references) or an image/video job with params.avatar(s)."""
     if job.kind == "avatar":
         return _create(job, step, progress)
+    drawn: list[str] = []  # not job.outputs while it runs: a window would keep showing the picture as it was before the face lock
+    try:
+        return _run(job, step, progress, drawn)
+    except BaseException:  # cancelled, failed or deleted: what was made belongs to the job, so it is shown, or deleted with it
+        job.outputs[:] = [rel for rel in drawn if (config.OUTPUTS / rel).exists()]
+        raise
+
+
+def _run(job, step, progress, drawn: list[str]) -> list[Path]:
     p = job.params
     team_ = [get(i) for i in team(p)]
     lock = p.get("face_lock", True) and config.FEATURES.get("face_lock") and facefusion.is_installed()
@@ -478,7 +504,7 @@ def run(job, step, progress) -> list[Path]:
         for i in range(count):  # one step per picture: each its own reference, expression and angle (the model stays loaded)
             params = _image_params(team_, p, _grid32(p.get("width", 1024)), _grid32(p.get("height", 1024)), seed + i, photo, i)
             files += step("mlx_image", job.model, params | {"_index": i},
-                          lambda f, s, i=i: progress((i + f) / count * (0.85 if lock else 0.97), s), outputs=[])
+                          lambda f, s, i=i: progress((i + f) / count * (0.85 if lock else 0.97), s), outputs=drawn)  # the engine adds each picture as it is saved
         if lock:  # a photo may show other people: then only the avatars' own faces are locked
             _lock_faces(team_, files, step, progress, 0.85, 0.12, enhance=True, notes=notes, per_face=photo is not None, per=per)
         job.outputs[:] = [str(f.relative_to(config.OUTPUTS)) for f in files]
@@ -490,7 +516,11 @@ def run(job, step, progress) -> list[Path]:
             frame = step("mlx_image", start_model(p), _image_params(team_, p, _grid32(p.get("width", d["width"])), _grid32(p.get("height", d["height"])), seed),
                          lambda f, s: progress(f * 0.3, f"Start frame · {s}"), outputs=[])[0]
             if lock:
-                _lock_faces(team_, [frame], step, progress, 0.3, 0.03, enhance=True, notes=notes, per=per)
+                try:
+                    _lock_faces(team_, [frame], step, progress, 0.3, 0.03, enhance=True, notes=notes, per=per)
+                except BaseException:
+                    frame.unlink(missing_ok=True)  # a still is no result of a video job
+                    raise
             name = f"{uuid.uuid4().hex[:12]}.png"
             frame.replace(config.UPLOADS / name)
             p["image"] = name  # Reuse and the gallery show the start frame; it is an ordinary upload now
@@ -498,6 +528,7 @@ def run(job, step, progress) -> list[Path]:
         before = 0 if given else 0.33
         files = step("ltx_video", job.model, {k: v for k, v in p.items() if k not in ("avatar", "avatars", "start_drawn")},
                      lambda f, s: progress(before + f * (0.87 - before if lock else 0.97 - before), s), outputs=[])
+        drawn[:] = [str(f.relative_to(config.OUTPUTS)) for f in files]
         if lock:
             clip: list[str | None] = []
             _lock_faces(team_, files, step, progress, 0.87, 0.1, enhance=False, notes=notes, video=True, per=clip)
@@ -560,7 +591,9 @@ def _create(job, step, progress) -> list[Path]:
         elif a["embedding"] is None and facefusion.is_installed():
             update(a["id"], error="No clear face was found in the portrait. Try again or describe the face in more detail.")
     except BaseException as e:
-        update(a["id"], state="error", error=str(e) if not isinstance(e, Exception) or str(e) else type(e).__name__)
+        left = get(a["id"])["refs"]  # the state server._avatar settles a stopped job to: references that exist stay usable
+        update(a["id"], state="error" if not left else "draft" if photo else "ready",
+               error=str(e) if not isinstance(e, Exception) or str(e) else type(e).__name__)
         raise
     return files
 
@@ -737,7 +770,7 @@ def _heads(a: dict, job, step, progress) -> list[Path]:
 def start_model(p: dict) -> str:
     """The image model that draws a video's start frame: the one asked for, else the best one installed."""
     for m in (p.get("image_model"), "qwen-image-2.1", "qwen-image-2.1-turbo"):
-        if isinstance(m, str) and m in models.BY_ID and models.BY_ID[m].kind == "image" and models.is_installed(models.BY_ID[m]):
+        if isinstance(m, str) and m in models.BY_ID and "avatars" in models.BY_ID[m].features and models.is_installed(models.BY_ID[m]):
             return m
     raise RuntimeError("An avatar video needs Qwen-Image 2.1 for its start frame. Install it from the Models screen.")
 

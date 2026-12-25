@@ -152,7 +152,11 @@ function storageBody() {
     s.paths.warning && !missing.length && h("div", { class: "banner" }, s.paths.warning),
     h("div", { class: "set-group" },
       folder("models_dir", "Models folder", "Model weights and engines. Tens to hundreds of GB, so use a fast drive.", "models"),
-      folder("data_dir", "Data folder", "Your outputs, uploads, history and logs.", "data")),
+      folder("data_dir", "Data folder", "Your outputs, uploads, history and logs.", "data"),
+      s.paths.loras && h("div", { class: "set-row full" },
+        h("div", { class: "set-folder-head" }, h("div", {}, h("div", { class: "name" }, "LoRA folder"), h("div", { class: "hint" }, ".safetensors files here appear in Image › LoRA.")),
+          h("div", { class: "ctl" }, button("secondary", "Show in Finder", { onClick: () => api.open("loras").catch((e) => toast(e.message, true)), attrs: { "data-fk": "show-loras" } }))),
+        h("div", { class: "set-path" }, h("span", { class: "set-path-mid", title: s.paths.loras }, s.paths.loras)))),
     ...(missing.length ? group("If a drive is missing", missing.map(([k, drive]) =>
       row(h("span", { class: "set-err" }, `${drive} is not connected`),
         k === "models" ? "Models load from the default folder until you connect it again." : "Results save to the default folder until you connect it again.",
@@ -307,7 +311,7 @@ function aboutBody() {
     } });
     const lines = noteLines(a.latest.notes || "");
     top = [row(h("span", { class: "set-big" }, `${name} ${a.latest.version} is available`),
-      a.blocked || `You have ${a.current}. The update downloads from GitHub, then the app restarts. Your queue is kept.`, go),
+      a.blocked || `You have ${a.current}. The update downloads from GitHub, then the app restarts. Finish or cancel your jobs first.`, go),
     fullRow(h("div", { class: "set-notes" }, h("b", {}, "What's new"),
       lines.length ? h("ul", {}, lines.map((l) => h("li", {}, l))) : null,
       a.latest.url && h("a", { class: "set-link", href: a.latest.url, target: "_blank", rel: "noopener" }, "Full release notes ↗")))];
@@ -334,7 +338,7 @@ function aboutBody() {
       row("Settings file", "settings.json, kept on this Mac's internal disk.",
         button("secondary", "Show in Finder", { onClick: () => api.open("settings"), attrs: { "data-fk": "show-settings" } })),
       row("Source code", "Report a bug or read the code.",
-        h("a", { class: "bt bt-secondary", href: `https://github.com/${state.brand.repo}`, target: "_blank", rel: "noopener" }, "GitHub ↗"))),
+        h("a", { class: "bt bt-secondary", href: `https://github.com/${state.brand.releases_repo || state.brand.repo}`, target: "_blank", rel: "noopener" }, "GitHub ↗"))),
   ];
 }
 

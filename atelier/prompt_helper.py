@@ -158,7 +158,7 @@ def _call(address: str, path: str, timeout: float, body: dict | None = None) -> 
     except urllib.error.HTTPError as e:
         try:
             err = json.loads(e.read() or b"{}").get("error")
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, OSError, http.client.HTTPException):  # not JSON, or it stalled or closed partway
             err = None
         said = (err.get("message") if isinstance(err, dict) else err) or e.reason
         if e.code in (404, 409) and re.search(r"not loaded|no model|model.*not found|load a model", str(said), re.I):
@@ -227,7 +227,9 @@ def clean(text: str, kind: str) -> str:
     text = re.sub(r"^\**(enhanced |improved |rewritten )?prompt\**\s*:\s*\**\s*", "", text, flags=re.I)  # **Prompt:** too
     text = re.sub(r"\n\s*[*_]*notes?[*_]*\s*:.*$", "", text, flags=re.S | re.I)  # a notes section after the prompt
     text = re.sub(r"^\s*[-*•]\s+", "", text, flags=re.M)  # list bullets
-    text = " ".join(text.split()).strip().strip('"“”').strip()
+    text = " ".join(text.split())
+    if text[:1] + text[-1:] in ('""', "“”") and not re.search('["“”]', text[1:-1]):  # around it all, not A sign reading "OPEN"
+        text = text[1:-1].strip()
     words = text.split()
     if len(words) > KEEP[kind]:  # shortcut: counts words, not the model's tokens; good enough for both text encoders
         cut = " ".join(words[: KEEP[kind]])

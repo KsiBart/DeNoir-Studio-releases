@@ -129,9 +129,12 @@ def _wired_limit() -> int:
 WIRED = _wired_limit()  # 0 = macOS's default; read once: the Models screen asks for low_plan every second
 
 
-def usable() -> int:
+def usable(total: int | None = None) -> int:
     """Bytes one job can hold on this Mac: the GPU's working set (macOS's default is 2/3 of the RAM up to 36 GB, 3/4
-    above; iogpu.wired_limit_mb when the owner raised it), never more than the RAM minus RESERVE."""
+    above; iogpu.wired_limit_mb when the owner raised it), never more than the RAM minus RESERVE.
+    total: a Mac of that many bytes instead (macOS's defaults, no raised limit): what `needs_gb` asks."""
+    if total is not None:
+        return min(int(total * (2 / 3 if total <= 36 * GB else 3 / 4)), total - reserve(total))
     total = psutil.virtual_memory().total
     return min(WIRED or int(total * (2 / 3 if total <= 36 * GB else 3 / 4)), total - RESERVE)
 
@@ -142,10 +145,15 @@ def _longer(model, seconds: float) -> float:
     return max(0.0, seconds - (d["frames"] - 1) / d["fps"]) if seconds and "frames" in d else 0.0
 
 
-def full_need(model, megapixels: float = 0, seconds: float = 0) -> float:
+def full_need(model, megapixels: float = 0, seconds: float = 0, lora_gb: float = 0) -> float:
     """GB the full path (all weights on the GPU) takes at its peak: the measured peak plus gb_per_mp above 1 MP, and
-    for a video gb_per_s for each second of clip above the model's default length (what peak_gb was measured at)."""
-    return model.peak_gb + model.gb_per_mp * max(0.0, megapixels - 1) + model.gb_per_s * _longer(model, seconds)
+    for a video gb_per_s for each second of clip above the model's default length (what peak_gb was measured at).
+    lora_gb (loras.size_gb: an image job's LoRA files and their bake) comes on top, except where the model's peak
+    with a LoRA was measured inside peak_gb (Model.lora_peak_gb: Qwen-Image 40 of its 48): then the larger counts."""
+    more = model.gb_per_mp * max(0.0, megapixels - 1) + model.gb_per_s * _longer(model, seconds)
+    if lora_gb and model.lora_peak_gb:
+        return max(model.peak_gb, model.lora_peak_gb) + more
+    return model.peak_gb + more + lora_gb
 
 
 def plan_gb(model, plan: str, megapixels: float = 0, seconds: float = 0) -> float:
@@ -168,11 +176,13 @@ def mlx_video_ok() -> bool:
     return MLX_VIDEO
 
 
-def low_plan(model, megapixels: float = 0, extra_gb: float = 0, seconds: float = 0, least_mp: float = 0) -> str | None:
+def low_plan(model, megapixels: float = 0, extra_gb: float = 0, seconds: float = 0, least_mp: float = 0, lora_gb: float = 0) -> str | None:
     """The low-memory plan a job of `model` runs with (docs/LOW_MEMORY.md), None for the full path. Settings →
     Low-memory mode Off: never; On: always; Auto: when the full path does not fit this Mac. The plan is the first of
     model.low_plans (best quality first) that fits, else the smallest. extra_gb: what this kind of job takes above
-    the plan's peak (an image edit: mlx_image.EDIT_EXTRA_GB).
+    the plan's peak (an image edit: mlx_image.EDIT_EXTRA_GB). It only picks among the plans, as before.
+    lora_gb: an image job's LoRAs (loras.size_gb). Counted on the full path too (full_need): FLUX.2 klein with a LoRA
+    takes 21.6 GB where a 32 GB Mac has 21.3, so it runs q8 there instead of the full path into swap.
     seconds: a video clip's length (engines.clip_seconds): a long clip may not fit the full path where a short one does.
     shortcut: need() leaves extra_gb out (the queue does not tell edits apart); a small Mac caps the wait below it.
     A plan's peak grows with the clip's length by its gb_per_s (MLX video: measured at 5 and 15 s; the torch stream
@@ -184,15 +194,70 @@ def low_plan(model, megapixels: float = 0, extra_gb: float = 0, seconds: float =
     if not plans or (choice := config.settings()["low_memory"]) == "off":
         return None
     room = usable()
-    if choice == "auto" and full_need(model, megapixels, seconds) * GB <= room:
+    if choice == "auto" and full_need(model, megapixels, seconds, lora_gb) * GB <= room:
         return None
-    sizes = [(name, plan_gb(model, name, megapixels, seconds) + extra_gb) for name in plans]
+    sizes = [(name, plan_gb(model, name, megapixels, seconds) + extra_gb + lora_gb) for name in plans]
     pick = next((name for name, gb in sizes if gb * GB <= room), min(sizes, key=lambda x: x[1])[0])
     if pick == "tiled" and dict(sizes)["tiled"] * GB > room and "q4" in plans:
         return "q4"  # nothing fits (8 GB Macs): q4 stops cleanly with "Not enough free memory"; tiled skips that check
     if pick == "tiled" and least_mp and (plan_gb(model, "q4", least_mp) + extra_gb) * GB <= room:
         return "q4"  # the engine lowers its factor to the free memory, still ×2 or more
     return pick
+
+
+MAC_SIZES = (8, 16, 24, 32, 36, 48, 64, 96, 128, 192, 256, 512)  # GB of memory Apple sells
+CHECKED_KINDS = ("image", "video")  # the kinds whose jobs are refused where the model cannot fit: an upscale keeps its
+# own clean stop ("Not enough free memory", engines/mlx_upscale.py), the small helpers (face swap, background) always ran
+
+
+def mlx_installed() -> bool:
+    """Whether mlx can be imported at all. fits / needs_gb count the MLX plans by this, not by mlx_video_ok: one failed
+    start in this process (MLX_VIDEO False) must not make every later video "need a bigger Mac" until a restart."""
+    import importlib.util
+
+    return importlib.util.find_spec("mlx") is not None
+
+
+RUNS_ON_GB = {("ltx-2.5", "stream"): 24}  # plans measured to complete on a Mac this size although their peak is over
+# its usable(): the torch stream plan (18 GB) on a 24 GB Mac (16 usable), docs/MLX_VIDEO.md "torch streamed | 24 GB"
+
+
+def smallest_gb(model) -> float:
+    """GB the model's smallest way of running takes at its baseline (up to 1 MP, the default clip length): the least of
+    its low-memory plans (whatever Settings → Low-memory mode says: this is what the Mac can do, not what it was told)
+    and the full path. A plan that cannot start here (MLX video without mlx installed) does not count."""
+    sizes = [plan_gb(model, e[0]) for e in model.low_plans if not e[0].startswith("mlx") or mlx_installed()]
+    return min([*sizes, model.peak_gb])
+
+
+def _runs_on(model, total: int | None = None) -> bool:
+    """Whether `model` runs on this Mac (total None) or on a Mac of `total` bytes: its smallest way fits usable(), or a
+    plan of it is measured to complete on a Mac that size (RUNS_ON_GB)."""
+    if smallest_gb(model) * GB <= usable(total):
+        return True
+    ram = total or psutil.virtual_memory().total
+    return any(ram >= gb * GB for (mid, plan), gb in RUNS_ON_GB.items() if mid == model.id)
+
+
+def fits(model) -> bool:
+    """Whether `model` can run on this Mac at all, with its best plan: a job on a Mac where it cannot would load, swap
+    hard and take the Mac down instead of stopping. Models without a measured peak, and kinds outside CHECKED_KINDS, fit."""
+    return model.kind not in CHECKED_KINDS or not model.peak_gb or _runs_on(model)
+
+
+def needs_gb(model) -> int | None:
+    """The smallest Mac (MAC_SIZES, GB of memory) that `model` runs on, by macOS's default GPU limit; None when it
+    is not checked. The largest size when none is big enough."""
+    if model.kind not in CHECKED_KINDS or not model.peak_gb:
+        return None
+    return next((s for s in MAC_SIZES if _runs_on(model, s * GB)), MAC_SIZES[-1])
+
+
+def refusal(model) -> str | None:
+    """The sentence a job is refused with where `model` cannot fit (jobs.Queue.submit, a 400), else None."""
+    if fits(model):
+        return None
+    return f"{model.name} needs a Mac with {needs_gb(model)} GB of memory or more"
 
 
 CONDITION_S = 7  # a long video's later clips also carry the previous clip's last second and the anchor: their peak is
@@ -214,18 +279,19 @@ def clip_cap(model, later: bool = True) -> float:
     return longest
 
 
-def need(model, megapixels: float = 0, seconds: float = 0, later: bool = False, least_mp: float = 0) -> int:
+def need(model, megapixels: float = 0, seconds: float = 0, later: bool = False, least_mp: float = 0, extra_gb: float = 0, control_gb: float = 0) -> int:
     """Bytes a job of `model` needs free before its model loads: its measured peak, plus model.gb_per_mp for each
     output megapixel above the first (upscale, text to image), or the same for its low-memory plan (a long video's
-    later clip, `later`: as a clip CONDITION_S longer); rounded up to
+    later clip, `later`: as a clip CONDITION_S longer), plus extra_gb (an image job's LoRA files, loras.size_gb:
+    read whole next to the model while they are baked in), plus control_gb (the control model beside it); rounded up to
     whole GB and capped at what a quiet Mac has (half the RAM minus the reserve; below 64 GB, the RAM minus twice the
     reserve, else a 24 GB Mac could never wait for its 13 GB)."""
     total = psutil.virtual_memory().total
-    gb = full_need(model, megapixels, seconds)
-    if plan := low_plan(model, megapixels, seconds=seconds, least_mp=least_mp):
-        gb = plan_gb(model, plan, megapixels, seconds + (CONDITION_S if later else 0))
+    gb = full_need(model, megapixels, seconds, extra_gb)
+    if plan := low_plan(model, megapixels, seconds=seconds, least_mp=least_mp, lora_gb=extra_gb):
+        gb = plan_gb(model, plan, megapixels, seconds + (CONDITION_S if later else 0)) + extra_gb
     cap = total // 2 - RESERVE if total >= 64 * GB else total - 2 * RESERVE
-    return max(0, min(math.ceil(gb) * GB, cap))
+    return max(0, min(math.ceil(gb + control_gb) * GB, cap))
 
 
 def _footprint(proc) -> int:

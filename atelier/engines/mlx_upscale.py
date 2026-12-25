@@ -20,7 +20,7 @@ from mlx import nn
 from PIL import Image
 
 from .. import config
-from . import output_path, upscale_factor
+from . import UPSCALE_MAX_SIDE, output_path, upscale_factor
 from .memory import GB, cap_mlx, low_plan, need, release_mlx
 
 WORKING_GB = 30  # footprint besides the cache: 24 GB measured, plus a margin
@@ -80,6 +80,19 @@ def vae_tiles(side_px: int) -> int:
     latents per tile, 8 shared (encode: 64 px overlap; decode: 8 latents), the last one skipped when only shared."""
     lat = side_px // 8
     return sum(1 for s in range(0, lat, 24) if s == 0 or min(s + 32, lat) - s > 8)
+
+
+def monotonic(progress):
+    """progress, never reporting less than it already did (nor more than 1): the tiled path's fractions come from
+    counting mflux's calls (one encode per VAE tile, one DiT pass per step), so a library that called more often
+    would otherwise move the bar backwards."""
+    last = 0.0
+
+    def report(fraction, stage=""):
+        nonlocal last
+        last = min(1.0, max(last, fraction))
+        progress(last, stage)
+    return report
 
 
 def ticker(progress, stage: int, n: int = 0):
@@ -146,9 +159,11 @@ class Engine:
             w, h = im.size
             transparent = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
             alpha = im.convert("RGBA").getchannel("A") if transparent else None  # SeedVR2 works on RGB: put it back after
+        asked = upscale_factor(w, h, p.get("scale", 2))
+        if asked < MIN_FACTOR:  # the size limit, not memory: say so before the model loads
+            raise RuntimeError(f"This picture is already {w}×{h}: an upscale stops at {UPSCALE_MAX_SIDE} px on the long side.")
         progress(0.05, "Loading the upscaler")
         cap_mlx()  # before loading and before every job (engines/memory.py)
-        asked = upscale_factor(w, h, p.get("scale", 2))
         plan = low_plan(model, w * h * asked**2 / 1e6, least_mp=w * h * min(2.0, asked) ** 2 / 1e6)  # as engines.output_megapixels
         bits = QUANTIZE.get(plan)
         if plan:
@@ -171,8 +186,9 @@ class Engine:
             dit, tiling = m.transformer, m.tiling_config
             scale = ScaleFactor(f).get_scaled_value(min(w, h)) / min(w, h)
             n = vae_tiles(padded(w, scale)) * vae_tiles(padded(h, scale))
-            m.tiling_config, m.transformer = TILED_VAE, TiledDiT(dit, ticker(progress, 1))
-            m.vae.encode, m.vae.decode = counting(m.vae.encode, ticker(progress, 0, n)), counting(m.vae.decode, ticker(progress, 2, n))
+            bar = monotonic(progress)
+            m.tiling_config, m.transformer = TILED_VAE, TiledDiT(dit, ticker(bar, 1))
+            m.vae.encode, m.vae.decode = counting(m.vae.encode, ticker(bar, 0, n)), counting(m.vae.decode, ticker(bar, 2, n))
         try:
             result = m.generate_image(seed=random.randrange(2**31), image_path=str(src), resolution=ScaleFactor(f))
         finally:

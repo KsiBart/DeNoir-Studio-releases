@@ -7,7 +7,7 @@ Thanks for helping. DeNoir Studio aims to be the easiest way to run the best ope
 Requirements: an Apple Silicon Mac (M1 or newer, 64 GB+ unified memory recommended for the large models), macOS 14+, [uv](https://docs.astral.sh/uv/), git.
 
 ```bash
-git clone https://github.com/KsiBart/DeNoir-Studio.git
+git clone https://github.com/KsiBart/DeNoir-Studio-releases.git DeNoir-Studio
 cd DeNoir-Studio
 uv sync
 uv run python -m atelier.app --server   # open http://127.0.0.1:7860 in a browser while you work

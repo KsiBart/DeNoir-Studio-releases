@@ -2,11 +2,16 @@
 
 REST
   GET    /api/models                 catalog with install state
-  POST   /api/models/{id}/install    start a download / install (or resume a paused one); 507 when the drive lacks the space
-  POST   /api/models/{id}/pause      stop a download, keeping its files; /install resumes it
+  POST   /api/models/{id}/install    start a download / install (or resume a paused one) or an update; 507 when the drive lacks
+                                     the space; 409 for an installed model that a waiting or running job needs. An update
+                                     that fails leaves status {state: "installed", error}: the old files still work
+  POST   /api/models/{id}/pause      stop a download, keeping its finished files; /install goes on with the rest
   POST   /api/models/{id}/cancel     stop a download and remove its files (an update keeps the installed weights)
   DELETE /api/models/{id}            remove an installed model's weights from the Mac -> {freed: bytes}; 409 while it is
-                                     downloading or a waiting or running job uses it
+                                     downloading or a waiting or running job needs it
+  POST   /api/models/{id}/old-files/remove  delete the files of versions before the installed one (status old_bytes)
+                                     -> {freed, model}; 409 while a job needs it, an update is under way, another copy
+                                     of the app is open or the installed files are not found. This Mac only
   POST   /api/models/{id}/reveal     show the model's folder in Finder
   POST   /api/models/{id}/later      hide its "update ready" until the next check
   GET    /api/models/disk            the models drive: {free, total, volume, installed_gb}
@@ -21,6 +26,9 @@ REST
                                      params.extend {"shape": "16:9"|"9:16"|"4:3"|"3:4"|"1:1"|"21:9"|"margin"}; prompt
                                      optional (what the new area shows). The original keeps its pixels and size; up to 3 checked
                                      tries, params.extend_note when none passed (the best one is kept).
+                                     Control (Z-Image Turbo): params.control "pose" | "depth" + control_image (an
+                                     upload) + control_strength (0.1-1, default 0.8): the picture follows that
+                                     photo's pose or depth. Needs the model "z-image-turbo-control" installed.
                                      Video with params.image: prompt optional (empty: the photo moves naturally;
                                      Camera / Motion chip words alone are the prompt). Video length: params.frames
                                      (seconds × fps + 1, up to 90 s) and params.fps (8-60). Longer than the model's
@@ -50,6 +58,12 @@ REST
   PUT    /api/uploads/{name}         raw file body -> {"name": stored name}
   GET    /api/uploads/{name}/faces   Face Swap's face check: {checked, video, faces, box, sampled} (FaceFusion's detector;
                                      {"checked": false} without FaceFusion). This Mac only
+  GET    /api/loras                  the LoRA library (atelier/loras.py): {max, scale: [lo, hi], folder, loras: [{name,
+                                     label, size, base, fits, triggers, error?}]}: the .safetensors files in <data>/loras;
+                                     fits = the image model ids a file runs on (read from the file), null when it does not
+                                     say; triggers = the trigger words its metadata names ([] when none).
+                                     An image job takes params.loras: [{name, scale}] (up to max, names from this list)
+                                     on a model whose features include "lora". This Mac only
   POST   /api/samples/{file}         copy an example input (ui/assets/samples, listed in index.json) to uploads -> {"name"}
   GET    /api/system                 monitor snapshot (the sampler's, at most 2 s old)
   GET    /api/prompts                example prompts per screen: yours (<settings folder>/prompts.json) first, then
@@ -70,14 +84,15 @@ REST
   GET    /api/storage                {models, data}: each folder's drive, folders, free / total, custom, missing drive;
                                      data.used = bytes of results (the data folder without the models folder)
   POST   /api/pick-folder            native folder dialog (app window only) -> {"path"}
-  POST   /api/open/{models|data|logs|outputs|prompts|settings} reveal a folder (or your prompts or settings file) in Finder
+  POST   /api/open/{models|data|logs|loras|outputs|prompts|settings} reveal a folder (or your prompts or settings file) in Finder
   POST   /api/restart                re-exec the app (applies folder / port changes)
   POST   /api/engines/unload         free all loaded model weights
   POST   /api/engines/{name}/unload  free one engine's weights (409 while it runs a job, 404 if not loaded)
   GET    /api/hf, POST /api/hf/login {token}, POST /api/hf/logout   Hugging Face account for gated models
   GET    /api/updates                {app: release status, models: new weights + new publisher releases}
   POST   /api/updates/check          check both now
-  POST   /api/updates/apply          update the app to the latest release, then restart
+  POST   /api/updates/apply          update the app to the latest release, then restart; 409 in words when it can't or fails
+                                     (the previous version is back then). Meanwhile new jobs and avatars get a 409
   GET    /api/crash                  what was running when the app last died (null if it ended cleanly or was dismissed)
   POST   /api/crash/dismiss          hide that notice
   GET    /api/info                   {name, version, key_required}: what a phone shows before it connects
@@ -117,6 +132,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -127,7 +143,7 @@ from urllib.parse import parse_qs
 from fastapi.staticfiles import StaticFiles
 from huggingface_hub import login, logout, whoami
 
-from . import avatars, config, crashlog, engines, long_video, models, monitor, network, posters, prompt_helper, safety, updates
+from . import avatars, config, crashlog, engines, long_video, loras, models, monitor, network, posters, prompt_helper, safety, updates
 from .engines import facefusion, outpaint
 from .jobs import Queue
 
@@ -257,11 +273,45 @@ def models_disk():
     return models.disk()
 
 
+def _needed_models(job) -> set[str]:
+    """Every model a waiting or running job still needs: an avatar job uses several engines in turn (avatars.run)."""
+    p, need = job.params, {job.model} | ({models.CONTROL_MODEL.id} if job.params.get("control") else set())
+    if job.kind != "avatar" and not avatars.team(p):
+        return need
+    need.add("facefusion")  # locks the face, and measures the likeness with the lock off too
+    if job.kind == "avatar":
+        try:
+            if avatars.get(p.get("avatar")).get("source") == "photos":
+                need.add("birefnet")  # cuts the person out of the photos
+        except KeyError:  # the avatar was deleted: the job will fail
+            pass
+    elif job.kind == "video" and not p.get("image"):  # its start frame is still to be drawn
+        try:
+            need.add(avatars.start_model(p))
+        except RuntimeError:  # none installed: the job will say so
+            pass
+    return need
+
+
+def _jobs_using(model_id: str) -> set[str]:
+    return {j.id for j in list(queue.jobs.values()) if j.state in ("queued", "running") and model_id in _needed_models(j)}
+
+
+models.jobs_using = _jobs_using  # an update keeps the old files until these are done
+
+
+def _refuse_if_needed(model) -> None:
+    if _jobs_using(model.id):
+        raise HTTPException(409, f"{model.name} is in use by a waiting or running job; let it finish or stop it first")
+
+
 @app.post("/api/models/{model_id}/install")
 def install_model(model_id: str):
     model = _model(model_id)
-    if not models.is_installed(model) and (need := models.missing_bytes(model)) > (free := models.disk()["free"]):
-        raise HTTPException(507, models.disk_full_text(free, need))
+    if models.is_installed(model):  # an update deletes the files it replaces
+        _refuse_if_needed(model)
+    if full := models.no_room(model):
+        raise HTTPException(507, full)
     models.start_download(model)
     return models.status(model)
 
@@ -288,14 +338,26 @@ def _stop_download(model_id: str, cancel: bool):
 @app.delete("/api/models/{model_id}")
 def remove_model(model_id: str):
     model = _model(model_id)
-    if any(j.state in ("queued", "running") and model_id in (j.model, j.params.get("image_model")) for j in list(queue.jobs.values())):
-        raise HTTPException(409, f"{model.name} is in use by a waiting or running job; let it finish or stop it first")
+    _refuse_if_needed(model)
     if not any(j.state == "running" for j in list(queue.jobs.values())):
         engines.unload_all()  # its weights leave memory before they leave the disk
     try:
         freed = models.remove(model)
     except RuntimeError as e:
         raise HTTPException(409, str(e))
+    return {"freed": freed, "model": models.status(model)}
+
+
+@app.post("/api/models/{model_id}/old-files/remove")
+def remove_old_model_files(model_id: str):
+    """Old version files an update kept for a job and a quit left behind. This Mac only (not in _lan_allowed)."""
+    model = _model(model_id)
+    if _jobs_using(model.id):
+        raise HTTPException(409, f"{model.name} is in use by a waiting or running job; let it finish or stop it first")
+    try:
+        freed = models.remove_old_files(model)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from None
     return {"freed": freed, "model": models.status(model)}
 
 
@@ -316,7 +378,7 @@ def later_model(model_id: str):
 
 @app.get("/api/jobs")
 def list_jobs():
-    return sorted((asdict(j) for j in queue.jobs.values()), key=lambda j: j["created"], reverse=True)
+    return sorted((asdict(j) for j in list(queue.jobs.values())), key=lambda j: j["created"], reverse=True)
 
 
 @app.post("/api/jobs")
@@ -331,7 +393,26 @@ async def create_job(request: Request):
 
 
 _NUMBERS = {"steps": (1, 150), "count": (1, 8), "width": (64, 8192), "height": (64, 8192), "seed": (0, 2**63 - 1),
-            "guidance": (0, 30), "strength": (0, 1)}  # the job params engines read as numbers; Image's Steps slider stops at 80
+            "guidance": (0, 30), "strength": (0, 1), "control_strength": (0.1, 1)}  # the job params engines read as numbers; Image's Steps slider stops at 80
+_FRACTIONS = ("guidance", "strength", "control_strength")
+STRENGTH_MARK = "strength_changes"  # recorded on every image job with a start image since 2026-12-20, set here only:
+# its strength is how much changes. Older jobs' strength was how much was KEPT (STATUS lesson 11): a reuse turns it over
+MIN_STRENGTH = 0.05  # with `image`: below it the engine would load the model and change nothing (Image's slider starts at 0.1)
+
+
+_GATE = threading.Lock()  # a new job and the start of an update or restart, one at a time: no job slips in between
+_restarting = False
+
+
+def _refuse_while_updating():
+    if updates.updating() or _restarting:
+        raise HTTPException(409, f"{config.DISPLAY_NAME} is updating or restarting. Try again when it is back.")
+
+
+def _submit(kind, model: str, params: dict):
+    with _GATE:
+        _refuse_while_updating()
+        return queue.submit(kind, model, params)
 
 
 def _create_job(body: dict) -> dict:
@@ -349,8 +430,10 @@ def _create_job(body: dict) -> dict:
         v = params.get(key)
         if v is None or (key == "seed" and v in ("", -1)):
             continue
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi or (key not in ("guidance", "strength") and v != int(v)):
-            raise HTTPException(400, f"{key}: a {'number' if key in ('guidance', 'strength') else 'whole number'} from {lo} to {hi}")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi or (key not in _FRACTIONS and v != int(v)):
+            raise HTTPException(400, f"{key}: a {'number' if key in _FRACTIONS else 'whole number'} from {lo} to {hi}")
+    if body.get("kind") == "image" and params.get("image") and params.get("strength") is not None and params["strength"] < MIN_STRENGTH:
+        raise HTTPException(400, f"strength: a number from {MIN_STRENGTH} to 1 with image (below that nothing changes)")
     if body.get("kind") == "avatar":
         raise HTTPException(400, "avatars are made with POST /api/avatars")
     if params.get("avatar") is not None or params.get("avatars") is not None:
@@ -374,20 +457,22 @@ def _create_job(body: dict) -> dict:
                 avatars.start_model(params)
             except RuntimeError as e:
                 raise HTTPException(409, str(e))
-    for key in ("image", "edit_image", "source", "target"):  # uploaded files must exist in the uploads folder
+    for key in ("image", "edit_image", "control_image", "source", "target"):  # uploaded files must exist in the uploads folder
         if params.get(key) and not isinstance(params[key], str):
             raise HTTPException(400, f"{key}: an upload name")
-        if params.get(key) and not _upload(params[key]).exists():
-            raise HTTPException(400, f"{key}: upload not found")
+        if params.get(key):
+            _check_picture(key, _existing_upload(params[key], key))
     if params.get("edit_image") and (params.get("image") or body.get("kind") != "image"):
         raise HTTPException(400, "edit_image is for image jobs, without image")
+    if params.get("control") is not None or params.get("control_image"):
+        _check_control(body.get("kind"), params)
     if params.get("extend") is not None:
         _check_extend(body.get("kind"), params)
     elif body.get("kind") in ("image", "video") and not str(params.get("prompt", "")).strip() and not (body.get("kind") == "video" and params.get("image")):
         raise HTTPException(400, "prompt is required" + (" (or a start image: params.image)" if body.get("kind") == "video" else ""))
     if body.get("kind") == "video" and (params.get("frames") is not None or params.get("fps") is not None):
         frames, fps = params.get("frames", 121), params.get("fps", 24)
-        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (frames, fps)) or not 8 <= fps <= 60 or frames != int(frames) \
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (frames, fps)) or not 8 <= fps <= 60 or not math.isfinite(frames) or frames != int(frames) \
                 or not 9 <= frames <= long_video.LONGEST_SECONDS * fps + 1:
             raise HTTPException(400, f"frames: a whole number from 9 to {long_video.LONGEST_SECONDS} s × fps + 1; fps: 8 to 60")
     if body.get("kind") == "upscale" and (not params.get("image") or params.get("scale", 2) not in (2, 4)):
@@ -399,17 +484,33 @@ def _create_job(body: dict) -> dict:
     model = _model(body.get("model", ""))
     if not models.is_installed(model):
         raise HTTPException(409, f"{model.name} is not installed yet")
+    if params.get("control") and "control" in model.features and not models.is_installed(models.CONTROL_MODEL):
+        raise HTTPException(409, f"{models.CONTROL_MODEL.name} is not installed yet")
+    params.pop(STRENGTH_MARK, None)  # never the client's word (a retry sends the recorded one back): stamped below
+    if body.get("kind") == "image" and params.get("image"):
+        params[STRENGTH_MARK] = True
     if params.get("shape") not in (None, "original"):
         raise HTTPException(400, 'shape: "original" or none')
+    start = params.get("image") or params.get("control_image")
+    if body.get("kind") in ("image", "video") and start and not params.get("extend") and model.engine in engines.GRID \
+            and params.get("width") is None and params.get("height") is None:
+        params["shape"] = "original"  # no size sent: the start image's own, not the model's default squeezed onto it
     if params.get("shape") == "original":  # follow the start image's aspect ratio at the model's usual pixel count
-        if not params.get("image") or model.engine not in engines.GRID:
+        if not start or model.engine not in engines.GRID:
             raise HTTPException(400, 'shape "original" needs a start image (params.image)')
         d = model.defaults
-        params["width"], params["height"] = engines.fit(_aspect(_upload(params["image"])), d["width"] * d["height"], model.engine)
+        params["width"], params["height"] = engines.fit(_aspect(_upload(start)), d["width"] * d["height"], model.engine)
     try:
-        return asdict(queue.submit(body.get("kind"), model.id, params))
+        return asdict(_submit(body.get("kind"), model.id, params))
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+def _check_control(kind, params: dict) -> None:
+    if kind != "image" or params.get("control") not in models.CONTROLS or not params.get("control_image"):
+        raise HTTPException(400, f"control: {' or '.join(models.CONTROLS)}, for an image job with control_image (an upload)")
+    if any(params.get(k) for k in ("image", "edit_image", "extend", "avatar", "avatars")):
+        raise HTTPException(400, "control: not with image, edit_image, extend or avatars")
 
 
 def _check_extend(kind, params: dict) -> None:
@@ -630,6 +731,12 @@ async def _save_files(files: list[Path]) -> dict:
 SAMPLES = UI / "assets/samples"
 
 
+@app.get("/api/loras")
+def list_loras():
+    """The LoRA library. This Mac only (not in _lan_allowed): a job from another device may still name a file in params.loras."""
+    return {"max": loras.MAX, "scale": list(loras.SCALE), "folder": str(loras.DIR), "loras": loras.listing()}
+
+
 @app.post("/api/samples/{name}")
 def use_sample(name: str):
     """An example input becomes an ordinary upload, so jobs only ever read from uploads/."""
@@ -715,10 +822,8 @@ def _avatar(avatar_id) -> dict:
 def _photos(names) -> list[Path]:
     if not isinstance(names, list) or not 1 <= len(names) <= avatars.MAX_REFS or not all(isinstance(n, str) for n in names):
         raise HTTPException(400, f"photos: 1 to {avatars.MAX_REFS} upload names")
-    paths = [_upload(n) for n in names]
+    paths = [_existing_upload(n, "photos") for n in names]
     for p in paths:
-        if not p.exists():
-            raise HTTPException(400, "photos: upload not found")
         _aspect(p)  # 400 unless it is a picture
     return paths
 
@@ -732,11 +837,16 @@ def _name(body: dict, required: bool = True) -> str | None:
 
 def _draw(a: dict, body: dict) -> dict:
     """Queue the job that draws an avatar's references from its description."""
-    model = _model(body.get("model") or next((m for m in ("qwen-image-2.1", "qwen-image-2.1-turbo") if models.is_installed(models.BY_ID[m])), "qwen-image-2.1"))
+    # none asked: the first installed image model that draws avatars (Model.features), catalog order (the full model first)
+    able = [m for m in models.CATALOG if m.kind == "image" and "avatars" in m.features]
+    model = _model(body.get("model") or next((m.id for m in able if models.is_installed(m)), able[0].id if able else "qwen-image-2.1"))
     if model.kind != "image" or not models.is_installed(model):
         raise HTTPException(409, f"{model.name} is not installed yet")
+    seed = body.get("seed")
+    if seed not in (None, "", -1) and (isinstance(seed, bool) or not isinstance(seed, (int, float)) or not 0 <= seed <= 2**63 - 1 or seed != int(seed)):
+        raise HTTPException(400, "seed: a whole number from 0 to 2**63 - 1")  # as in a job's params; NaN fails the range test
     try:
-        job = queue.submit("avatar", model.id, {"avatar": a["id"], "description": a["description"], "seed": body.get("seed"), "prompt": a["name"]})
+        job = _submit("avatar", model.id, {"avatar": a["id"], "description": a["description"], "seed": body.get("seed"), "prompt": a["name"]})
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"avatar": avatars.public(avatars.update(a["id"], state="creating", job=job.id, error=None)), "job": asdict(job)}
@@ -768,6 +878,7 @@ def _photos_allowed():
 
 
 def _create_avatar(body: dict) -> dict:
+    _refuse_while_updating()
     name, description = _name(body), str(body.get("description") or "").strip()[:2000]
     if body.get("detection") or body.get("photos"):
         _photos_allowed()
@@ -843,6 +954,8 @@ def _patch_avatar(avatar_id: str, body: dict) -> dict:
     if safety.blocked(body.get("name") or a["name"], a["description"] if desc is None else desc):  # the record as it will be
         raise HTTPException(400, safety.REFUSAL)
     with avatars._lock:  # read, replace the refs and save as one: parallel PATCHes left orphan refs and lost updates
+        if photos and any(j.state in ("queued", "running") and a["id"] in avatars.team(j.params) for j in list(queue.jobs.values())):
+            raise HTTPException(409, "a job is using this avatar; cancel it or wait")  # as delete_avatar: it reads these references
         a = avatars.update(avatar_id, name=_name(body, required=False), description=None if desc is None else str(desc).strip()[:2000])
         if photos:
             a = avatars.set_refs(a, photos, found)
@@ -890,7 +1003,7 @@ _deleting = threading.Lock()  # check and delete in one go: parallel deletes of 
 def delete_avatar(avatar_id: str):
     with _deleting:
         a = _avatar(avatar_id)
-        if any(j.state in ("queued", "running") and a["id"] in avatars.team(j.params) for j in queue.jobs.values()):
+        if any(j.state in ("queued", "running") and a["id"] in avatars.team(j.params) for j in list(queue.jobs.values())):
             raise HTTPException(409, "a job is using this avatar; cancel it or wait")
         avatars.delete(a["id"])
     return {"ok": True}
@@ -1022,8 +1135,10 @@ def open_folder(what: str):
     if what == "settings":  # the file once a setting was changed, else the folder it will be in
         subprocess.run(["open", "-R", str(config.SETTINGS_FILE)] if config.SETTINGS_FILE.exists() else ["open", str(config.APP_DIR)])
         return {"ok": True}
-    if what not in ("models", "data", "logs"):
+    if what not in ("models", "data", "logs", "loras"):
         raise HTTPException(404)
+    if what == "loras":  # made at start; made again if the owner removed it
+        config.LORAS.mkdir(parents=True, exist_ok=True)
     subprocess.run(["open", paths[what]])
     return {"ok": True}
 
@@ -1035,7 +1150,8 @@ USER_PROMPTS = config.APP_DIR / "prompts.json"
 def _prompt_entries(data, kind: str) -> list[dict]:
     """Valid entries only: a label and a prompt (text), optional negative_prompt and params (an object)."""
     out = []
-    for e in (data.get(kind) or []) if isinstance(data, dict) else []:
+    entries = data.get(kind) if isinstance(data, dict) else None
+    for e in entries if isinstance(entries, list) else []:
         if isinstance(e, dict) and isinstance(e.get("label"), str) and isinstance(e.get("prompt"), str) and e["prompt"].strip():
             out.append({"label": e["label"][:80], "prompt": e["prompt"], "negative_prompt": str(e.get("negative_prompt") or ""),
                         "params": e["params"] if isinstance(e.get("params"), dict) else {}})
@@ -1171,25 +1287,40 @@ async def enhance_prompt(request: Request):
 
 
 def _restart_soon():
-    def _exec():
-        time.sleep(0.3)  # let the response reach the UI
-        network.stop()  # the next run announces itself again
-        queue.stop_unfinished(f"Stopped: {config.DISPLAY_NAME} restarted")
-        crashlog.stop()  # exec skips atexit: a restart is a clean end
-        os.execv(sys.executable, [sys.executable, "-m", "atelier.app", *sys.argv[1:]])
+    global _restarting
+    _restarting = True  # new jobs are refused from here on: this process is about to go
 
-    threading.Thread(target=_exec, daemon=True).start()
+    def _exec():
+        global _restarting
+        try:
+            time.sleep(0.3)  # let the response reach the UI
+            network.stop()  # the next run announces itself again
+            queue.stop_unfinished(f"Stopped: {config.DISPLAY_NAME} restarted")
+            crashlog.stop()  # exec skips atexit: a restart is a clean end
+            os.execv(sys.executable, [sys.executable, "-m", "atelier.app", *sys.argv[1:]])
+        except Exception:
+            crashlog.log.exception("the restart failed")
+        finally:
+            _restarting = False  # still here: the restart failed, so take jobs again
+
+    try:
+        threading.Thread(target=_exec, daemon=True).start()
+    except RuntimeError:  # no thread to be had
+        _restarting = False
+        raise
 
 
 def _refuse_while_running():
-    if any(j.state == "running" for j in queue.jobs.values()):
+    if any(j.state == "running" for j in list(queue.jobs.values())):
         raise HTTPException(409, "a job is running; cancel it or wait")
 
 
 @app.post("/api/restart")
 def restart():
-    _refuse_while_running()
-    _restart_soon()
+    with _GATE:
+        _refuse_while_updating()  # a restart would cut the update off
+        _refuse_while_running()
+        _restart_soon()
     return {"ok": True}
 
 
@@ -1208,20 +1339,33 @@ async def check_updates():
     return {"app": app_status, "models": model_news}
 
 
+def _refuse_while_unfinished(more: str = ""):
+    """Running jobs, and this copy's waiting ones: a restart would end both."""
+    if any(j.state == "running" or (j.state == "queued" and j.id in queue._mine) for j in list(queue.jobs.values())):
+        raise HTTPException(409, more or "a job is running or waiting; cancel it or wait")
+
+
 @app.post("/api/updates/apply")
-async def apply_update():
-    _refuse_while_running()
-    try:
-        await asyncio.to_thread(updates.apply)
+def apply_update():
+    with _GATE:
+        _refuse_while_unfinished()
+        if not updates.begin():
+            raise HTTPException(409, "An update is already running.")
+    try:  # new jobs are refused until end()
+        updates.apply()
+        with _GATE:
+            _refuse_while_unfinished("The update is installed, but a job is still running. Restart the app when it is done.")
+            _restart_soon()
     except RuntimeError as e:
-        raise HTTPException(409, str(e))
-    _restart_soon()
+        raise HTTPException(409, str(e)) from None
+    finally:
+        updates.end()
     return {"ok": True}
 
 
 @app.post("/api/engines/unload")
 def unload_engines():
-    if any(j.state == "running" for j in queue.jobs.values()):
+    if any(j.state == "running" for j in list(queue.jobs.values())):
         raise HTTPException(409, "a job is running; cancel it or wait")
     engines.unload_all()
     return {"ok": True}
@@ -1275,18 +1419,28 @@ async def _sample_forever():
         await asyncio.sleep(1)
 
 
-@app.on_event("startup")
 async def _start_sampler():
     asyncio.create_task(_sample_forever())
     updates.start_background_checks()
     models.start_background_checks()
 
 
-@app.on_event("shutdown")
 def _stop_jobs():
     """Quit (SIGTERM, Ctrl-C): waiting and running jobs end as stopped, on disk and for every client still listening."""
     queue.stop_unfinished(f"Stopped: {config.DISPLAY_NAME} quit")
     network.stop()  # uvicorn re-raises SIGTERM after this, which skips atexit: phones would list a Mac that is gone
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    await _start_sampler()
+    try:
+        yield
+    finally:
+        _stop_jobs()
+
+
+app.router.lifespan_context = _lifespan
 
 
 @app.websocket("/api/events")
@@ -1335,6 +1489,33 @@ def _aspect(path: Path) -> float:
     except Exception:
         raise HTTPException(400, "image: not a picture this app can read") from None
     return h / w if turned else w / h
+
+
+def _existing_upload(name, key: str) -> Path:
+    """The upload a param names: a regular file in the uploads folder (not a folder, not missing), else a 400."""
+    path = _upload(name)
+    if not path.is_file():
+        raise HTTPException(400, f"{key}: upload not found")
+    return path
+
+
+def _check_picture(key: str, path: Path) -> None:
+    """A cheap look (header only, no pixels) so an empty or broken file is refused now, not as a Python error mid-job.
+    Face Swap's source and target may also be a video: those are not decoded here."""
+    if key in ("source", "target") and path.suffix.lower() in facefusion.VIDEO_SUFFIXES:
+        return
+    if path.suffix.lower() in (".heic", ".heif"):  # not readable by Pillow; the image engine converts these itself (sips)
+        return
+    from PIL import Image
+
+    try:
+        with Image.open(path) as im:
+            im.verify()
+    except Exception:
+        what = "a picture this app can read"
+        if key in ("source", "target"):  # Face Swap also takes a video: say which types
+            what += " or a video (" + ", ".join(sorted(facefusion.VIDEO_SUFFIXES)) + ")"
+        raise HTTPException(400, f"{key}: not {what}") from None
 
 
 def _upload(name: str) -> Path:

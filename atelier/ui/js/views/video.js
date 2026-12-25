@@ -1,7 +1,7 @@
 import { chooseLine, dropZone, h, toast } from "../ui.js";
-import { ago, aspectOf, avatarPicker, fit, generate, modelPicker, plainPrompt, promptChips, recentPanel, restore, RETRY_DROP, studio, teamNames, withChips, withPeople } from "./studio.js";
+import { ago, aspectOf, avatarPicker, fit, generate, makeOnKey, modelPicker, plainPrompt, promptChips, recentPanel, restore, RETRY_DROP, studio, teamNames, withChips, withPeople } from "./studio.js";
 import { api, jobsOf, setting, state, subscribe, teamOf } from "../store.js";
-import { button, didntFinish, fmt, icon, makeRow, missingModel, modelName, queueLine, rovingFocus, runName, statusText, stopButton, waitingIndex } from "../kit.js";
+import { button, didntFinish, fmt, icon, makeRow, missingModel, modelName, queueLine, rovingFocus, runName, statusText, stopButton, tooBig, waitingIndex } from "../kit.js";
 import { openQueue } from "./queue.js";
 import { enhancer, hint as chips } from "./enhance.js";
 
@@ -252,6 +252,8 @@ export function videoView() {
   const why = foot.querySelector(".make-why");
   const showFoot = () => {
     if (!installedVideo().length) return foot.setReason("Install a video model first", true);
+    const big = installedVideo().find((m) => m.id === form.model) || videoModel(); // modelPicker never defaults to one that does not fit
+    if (tooBig(big)) return foot.setReason(`${big.name} ${tooBig(big).replace(/^N/, "n")}`, true);
     const empty = !form.prompt.trim(); // a start image may go without a prompt (owner, 2026-12-06); without one a prompt is needed
     if (empty && !form.image) return foot.setReason("Write a prompt, or add a start image", true);
     if (!go.hasAttribute("aria-busy")) go.disabled = false; // not while generate() adds it to the queue
@@ -323,7 +325,6 @@ export function videoView() {
     const av = form.avatars?.length ? teamNames(form.avatars) : "";
     const prompt = h("textarea", { "data-k": "prompt", "aria-label": "Prompt", placeholder: av ? `Where ${av} ${form.avatars.length > 1 ? "are" : "is"} and what happens: "${form.avatars.length > 1 ? "they walk along the shore at sunset, talking" : "walks along the shore at sunset, waves, wind"}"…` : form.image ? "Optional: what happens in the picture, the camera, sounds. Leave it empty and the photo moves naturally." : "Describe the scene, the motion and the camera. Mention sounds and speech too." }, form.prompt);
     prompt.oninput = () => { const was = !form.prompt.trim(); form.prompt = prompt.value; if (was !== !form.prompt.trim()) showFoot(); enh.refresh(); };
-    prompt.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go.click(); }; // a handler that returns false cancels the key
     const neg = h("input", { type: "text", placeholder: "Things to avoid (optional)", value: form.negative_prompt, "aria-label": "Things to avoid" });
     neg.oninput = () => (form.negative_prompt = neg.value);
     const seed = h("input", { type: "number", placeholder: "Random", value: form.seed, "aria-label": "Seed" });
@@ -427,10 +428,11 @@ export function videoView() {
       { label: "Use this frame as start image", icon: FRAME, kbd: clock(playhead()), title: "The frame at the playhead becomes the start image", run: () => continueFrom(job, index, playhead()) },
       a.swap, "-", a.fav, { label: "Show in Gallery", icon: TILES, href: "#gallery" }, a.finder, a.copy],
   });
+  const unkey = makeOnKey(go); // ⌘↩ from anywhere on the screen, not only the prompt box
   const root = studio("video", controls, {
     onReuse: reuse,
     actions: clipActions,
-    cleanup: () => { off(); recent.cleanup(); enh.cleanup(); },
+    cleanup: () => { off(); unkey(); recent.cleanup(); enh.cleanup(); },
     onInput: (p) => {  // a start image from another screen keeps its own shape
       Object.assign(form, { image: p.image, aspect: p.aspect, from: null });
       original();

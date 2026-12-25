@@ -292,6 +292,8 @@ export function galleryView() {
         row("People", team.length > 0 && team.map((id) => avatarOf(id)?.name || "Avatar").join(", ")),
         row("Size", p.width && p.height && `${p.width} × ${p.height}${n > 1 ? ` · ${noun(j)}` : ""}`),
         row(p.steps ? "Seed · steps" : "Seed", seed != null && [seed, p.steps].filter((x) => x != null).join(" · ")),
+        row("Follows", p.control && `${p.control === "pose" ? "A photo's pose" : "A photo's depth"} · ${Math.round((p.control_strength ?? 0.8) * 100)}%`),
+        row("LoRA", Array.isArray(p.loras) && p.loras.length > 0 && p.loras.map((l) => `${String(l.name).replace(/\.safetensors$/i, "")} ${l.scale}`).join(", ")), // as Quick Look
         row("Length", video && length && fmt.duration(length)),
         row("Made", [fmt.date(j.created), jobTime(j)].filter(Boolean).join(" · ")), // as Quick Look: "Today, 15:18 · 18 s"
         [h("dt", {}, "Files"), files]),

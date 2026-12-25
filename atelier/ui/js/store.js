@@ -9,15 +9,23 @@ const listeners = new Set();
 export const subscribe = (fn) => (listeners.add(fn), () => listeners.delete(fn));
 const emit = (what) => listeners.forEach((fn) => fn(what));
 
+// The server names the field that is wrong ("edit_image: not a picture this app can read"); people never see that.
+const FIELDS = { image: "The photo", edit_image: "The photo", control_image: "The photo", source: "The face", target: "The target", start_image: "The start image" };
+const plainDetail = (d) => {
+  const m = typeof d === "string" && /^([a-z_]+): (.+)$/.exec(d);
+  if (!m || !FIELDS[m[1]]) return d;
+  return m[2] === "upload not found" ? `${FIELDS[m[1]]} is no longer there. Choose it again.` : `${FIELDS[m[1]]} is ${m[2].replace(/^is /, "")}`;
+};
+
 async function call(method, path, body, raw = false) {
   const res = await fetch(path, {
     method,
     headers: raw ? {} : { "Content-Type": "application/json" },
     body: raw ? body : body && JSON.stringify(body),
-  });
+  }).catch(() => { throw new Error("Can't reach the app. It may have stopped or be restarting. Wait a moment and try again."); }); // the browser's own words ("Failed to fetch") mean nothing to a person
   if (!res.ok) {
     const detail = await res.json().then((j) => j.detail).catch(() => res.statusText);
-    throw new Error(detail);
+    throw new Error(plainDetail(detail));
   }
   return res.json();
 }
@@ -29,6 +37,7 @@ export const api = {
   cancelModel: (id) => call("POST", `/api/models/${id}/cancel`),
   laterModel: (id) => call("POST", `/api/models/${id}/later`).then(() => api.updates()),
   removeModel: (id) => call("DELETE", `/api/models/${id}`).then(async (r) => { await api.models(); return r; }),
+  removeOldFiles: (id) => call("POST", `/api/models/${id}/old-files/remove`).then(async (r) => { await api.models(); return r; }),
   revealModel: (id) => call("POST", `/api/models/${id}/reveal`),
   modelsDisk: () => call("GET", "/api/models/disk"),
   // the full list from the server; also after the live connection drops, so nothing stays at a stale status
@@ -70,6 +79,7 @@ export const api = {
     emit("settings");
   },
   pickFolder: () => call("POST", "/api/pick-folder").then((r) => r.path),
+  loras: () => call("GET", "/api/loras"),
   open: (what) => call("POST", `/api/open/${what}`),
   storage: () => call("GET", "/api/storage"),
   crash: () => call("GET", "/api/crash"),

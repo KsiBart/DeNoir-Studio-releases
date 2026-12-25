@@ -29,6 +29,25 @@ export function toast(text, error = false, action = null) {
 }
 
 export const pct = (x) => `${Math.round(x * 100)}%`;
+// A chosen or dropped file that is not a picture (or, where video is allowed, not a video): the sentence to show, else "".
+// HEIC and HEIF photos count: the browser often gives them no type, so the extension decides when the type is empty.
+const PHOTO_EXT = /\.(jpe?g|png|webp|gif|bmp|tiff?|avif|heic|heif)$/i;
+function notAPicture(file, { video = false } = {}) {
+  const t = file.type || "", name = file.name || "";
+  if (t.startsWith("image/") || (video && t.startsWith("video/"))) return "";
+  if (!t && (PHOTO_EXT.test(name) || (video && isVideo(name)))) return "";
+  return `"${name.length > 40 ? name.slice(0, 37) + "…" : name}" is not ${video ? "a photo or video" : "a photo"}. Choose a JPEG, PNG, WebP or HEIC${video ? " photo, or an MP4 or MOV video" : " photo"}.`;
+}
+// The same, and a file that only calls itself a picture (damaged, or another file renamed) is refused too: the browser
+// tries to load it. Types it may not know (HEIC, TIFF, AVIF) are left to the server.
+export async function refuseFile(file, opts) {
+  const bad = notAPicture(file, opts);
+  if (bad || !/^image\/(jpeg|png|webp|gif|bmp)$/.test(file.type)) return bad;
+  const url = URL.createObjectURL(file);
+  const ok = await new Promise((done) => { const im = new Image(); im.onload = () => done(true); im.onerror = () => done(false); im.src = url; });
+  URL.revokeObjectURL(url);
+  return ok ? "" : `"${file.name.length > 40 ? file.name.slice(0, 37) + "…" : file.name}" can't be opened. It may be damaged. Choose another photo.`;
+}
 export const isVideo = (path) => /\.(mp4|mov|webm|m4v|mkv)$/i.test(path);
 export const mediaUrl = (path) => `/outputs/${path.split("/").map(encodeURIComponent).join("/")}`;
 
@@ -103,6 +122,8 @@ export function dropZone({ label, accept = "image/*", hint = "", value = null, o
   };
   const take = async (file) => {
     if (!file) return;
+    const bad = await refuseFile(file, { video: /video\//.test(accept) });
+    if (bad) { input.value = ""; return toast(bad, true); } // refused when chosen; the zone keeps what it had
     render("uploading" + file.name.slice(file.name.lastIndexOf(".")), URL.createObjectURL(file));
     try {
       const { name } = await api.upload(file);
@@ -287,6 +308,8 @@ export function lightbox(job, { onReuse, index = 0, back = document.activeElemen
     ["Seed", seed],
     ["Steps", job.kind === "image" && p.steps],
     ["Style", p.style],
+    ["Follows", p.control && `${p.control === "pose" ? "A photo's pose" : "A photo's depth"} · ${Math.round((p.control_strength ?? 0.8) * 100)}%`],
+    ["LoRA", Array.isArray(p.loras) && p.loras.map((l) => `${String(l.name).replace(/\.safetensors$/i, "")} ${l.scale}`).join(", ")],
     ["Avatars", team.length && team.map((id) => state.avatars.find((x) => x.id === id)?.name || "deleted").join(", ")],
     // Info keeps the number beside the word (rule R2 "Likeness in words")
     ["Likeness", ids && Object.entries(scoresOf(p, index)).map(([id, x]) => `${team.length > 1 ? `${state.avatars.find((a) => a.id === id)?.name || "?"} ` : ""}${likeness(x).word}${x == null ? "" : ` (${x.toFixed(2)})`}`).join(" · ")],

@@ -7,6 +7,7 @@ does not patch or bypass it.
 Params: source (uploaded face image), target (uploaded image or video), enhance (bool, adds face_enhancer).
 """
 
+import fcntl
 import re
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ from . import output_path
 VERSION = "3.9.2"
 DIR = config.ENGINES / "facefusion"
 PYTHON = DIR / ".venv/bin/python"
+STATE = ".install-state"  # in DIR: "unfinished" from the first file on, "finished" last
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 _PERCENT = re.compile(r"(\d{1,3})%\|")
 # What a stop says (UX rule R2 "FaceFusion"): never an exit code or a log path. FaceFusion's content check refuses the target
@@ -55,34 +57,62 @@ def lock_reason(e: BaseException) -> str:
 
 
 def is_installed() -> bool:
+    """No state file: installed before the installer wrote one, so the files alone decide."""
+    try:
+        if (DIR / STATE).read_text() != "finished":
+            return False
+    except OSError:
+        pass
     return PYTHON.exists() and (DIR / ".assets/models").is_dir()
 
 
 def _download_source() -> None:
-    """FaceFusion's tagged source from GitHub, as a tarball: no git needed (DMG installs have none)."""
+    """FaceFusion's tagged source from GitHub, as a tarball: no git needed (DMG installs have none). Unpacked next to DIR
+    and renamed into place, so DIR is never half a copy."""
     url = f"https://github.com/facefusion/facefusion/archive/refs/tags/{VERSION}.tar.gz"
+    partial = DIR.with_name(".facefusion.partial")  # install() holds the lock: one left here is from a quit
+    shutil.rmtree(partial, ignore_errors=True)
     with tempfile.TemporaryDirectory() as tmp:
         archive = Path(tmp) / "ff.tar.gz"
         with urllib.request.urlopen(url, timeout=60) as r, open(archive, "wb") as f:
             shutil.copyfileobj(r, f)
         with tarfile.open(archive) as t:
-            t.extractall(Path(tmp) / "src", filter="data")
-        (top,) = (Path(tmp) / "src").iterdir()
-        shutil.move(str(top), DIR)
+            t.extractall(partial, filter="data")
+    top = next(partial.glob("facefusion-*"))
+    (top / STATE).write_text("unfinished")
+    shutil.rmtree(DIR, ignore_errors=True)  # an unfinished install from before the state file: its source may be half there
+    top.rename(DIR)
+    shutil.rmtree(partial, ignore_errors=True)
 
 
 def install(progress) -> None:
+    """Safe to run again after a failure: the source is kept, the virtualenv starts over (uv caches the packages)."""
+    config.ENGINES.mkdir(parents=True, exist_ok=True)
+    with open(config.ENGINES / ".facefusion.lock", "w") as lock:  # let go when the app quits, however it quits
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another copy of the app is installing FaceFusion. Wait for it to finish.") from None
+        except OSError:  # a drive without file locks
+            pass
+        if not is_installed():  # else a failed second run would break the one that works
+            _install(progress)
+
+
+def _install(progress) -> None:
     uv = config.uv()
     steps = [
         [uv, "venv", "--python", "3.13", str(DIR / ".venv")],
         [uv, "pip", "install", "--python", str(PYTHON), "-r", str(DIR / "requirements.txt")],
         [str(PYTHON), "facefusion.py", "force-download", "--download-scope", "lite"],
     ]
-    if not DIR.exists():
+    if not (DIR / STATE).exists():
         _download_source()
+    shutil.rmtree(DIR / ".venv", ignore_errors=True)  # uv venv refuses a folder that is there
     for i, cmd in enumerate(steps):
         subprocess.run(cmd, cwd=DIR, check=True, capture_output=True)
         progress((i + 1) / len(steps))
+    (DIR / STATE).write_text("finished")
 
 
 class Engine:

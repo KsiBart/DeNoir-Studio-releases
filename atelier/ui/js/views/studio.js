@@ -2,7 +2,7 @@
 // selected result, the progress of the running job, and a strip of this kind's recent results.
 
 import { api, avatarOf, jobsOf, likeness, MAX_TEAM, screenOf, state, subscribe, teamOf } from "../store.js";
-import { button, didntFinish, errorCard, faceLockLine, faceLockNote, lockSentence, switchRow, icon, ICONS, kindLabel, likeness as inWords, modelName, openMenu, pill, player, resultToolbar, rovingFocus, statusLine, stopButton, trashResult, waitingIndex } from "../kit.js";
+import { button, didntFinish, errorCard, faceLockLine, faceLockNote, lockSentence, switchRow, icon, ICONS, kindLabel, likeness as inWords, modelName, openMenu, pill, player, resultToolbar, rovingFocus, statusLine, stopButton, tooBig, trashResult, waitingIndex } from "../kit.js";
 import { newAvatar, showAvatar } from "./avatars.js";
 import { duration, h, isVideo, lightbox, media, pct, toast } from "../ui.js";
 import { openCompare } from "./compare.js";
@@ -130,7 +130,13 @@ const KEYS = { ArrowUp: "↑", ArrowDown: "↓", Backspace: "⌫", Enter: "↩" 
 const combo = (e) => `${e.shiftKey ? "⇧" : ""}${e.altKey ? "⌥" : ""}${e.metaKey ? "⌘" : ""}${KEYS[e.code] || e.code.replace(/^Key|^Digit/, "")}`;
 
 const dismissed = new Set(); // failed jobs whose error card was closed, for this window
-export const RETRY_DROP = ["identity", "face_lock_note", "face_lock_notes", "extend_note", "duration", "favourite", "long_note", "kept_clips", "segments"]; // written by the run, not settings
+export const RETRY_DROP = ["identity", "face_lock_note", "face_lock_notes", "extend_note", "duration", "favourite", "long_note", "kept_clips", "segments", "strength_changes"]; // written by the run, not settings
+
+// A job's settings for a reuse or a retry. Before 2026-12-20 an image job's strength was how much of the start picture
+// was KEPT (0.2: ~80 % redrawn); jobs since carry strength_changes (set by the server) and mean how much changes, so an
+// older one is turned over (not below the slider's 10 %: 1.0 kept everything, a run that changed nothing).
+export const reusable = (p) => p.image && typeof p.strength === "number" && !p.strength_changes
+  ? { ...p, strength: Math.max(0.1, Math.round((1 - p.strength) * 100) / 100), strength_changes: true } : p;
 
 export function openInStudio(job, index = 0) {
   toOpen = { job, index };
@@ -158,7 +164,7 @@ export const aspectOf = (name) => new Promise((ok, fail) => {
 export function restore(form, params, sizes = {}) {
   for (const [k, v] of Object.entries(params)) if (k in form && (v != null || typeof form[k] !== "number")) form[k] = v ?? (k === "seed" ? "" : v);
   if (!("ratio" in form)) return;
-  if (form.image && (params.shape === "original" || (form.ratio === "Original" && params.width == null))) {  // an example without a size keeps Original
+  if ((form.image || form.control_image) && (params.shape === "original" || (form.ratio === "Original" && params.width == null))) {  // an example without a size keeps Original
     if (params.shape === "original") form.aspect = form.width / form.height; // the job's size already follows its image
     form.ratio = "Original";
   } else form.ratio = Object.keys(sizes).find((r) => sizes[r][0] === form.width && sizes[r][1] === form.height) || "";
@@ -311,7 +317,7 @@ export function studio(kind, controls, { onReuse, onInput, cleanup, look = {}, a
     const failed = mine && sel.state === "error" && !/^Stopped\b/.test(sel.error || "") && !dismissed.has(sel.id) && (busyShown || sel.outputs.length) ? sel : null;
     const close = (j) => () => { dismissed.add(j.id); render(); };
     const retry = (j, model = j.model) => async () => {
-      const params = Object.fromEntries(Object.entries(j.params).filter(([k]) => !RETRY_DROP.includes(k)));
+      const params = Object.fromEntries(Object.entries(reusable(j.params)).filter(([k]) => !RETRY_DROP.includes(k)));
       try { await api.submit(j.kind, model, params); close(j)(); } catch (e) { toast(e.message, true); }
     };
     // out of memory with the full image model: the same job on Turbo, when it is installed
@@ -398,7 +404,7 @@ export function studio(kind, controls, { onReuse, onInput, cleanup, look = {}, a
   return root;
 }
 // A run that didn't finish (r4 #28, as Video's R2 V1): its tile, and its frame with the card centred on it
-const failPic = (j) => { const p = j.params, f = p.image || p.edit_image || (j.kind === "faceswap" && !isVideo(p.target || "") && p.target); return f ? `/uploads/${encodeURIComponent(f)}` : null; };
+const failPic = (j) => { const p = j.params, f = p.image || p.edit_image || p.control_image || (j.kind === "faceswap" && !isVideo(p.target || "") && p.target); return f ? `/uploads/${encodeURIComponent(f)}` : null; };
 function defaultFailTile(j, { sel, pick }) {
   const why = didntFinish(j), what = plainPrompt(j.params) || kindLabel(j.kind), src = failPic(j);
   return h("div", { class: `thumb fail${sel ? " sel" : ""}`, role: "option", "aria-selected": String(sel), "data-id": j.id, onclick: pick,
@@ -452,7 +458,7 @@ export function lockCard(job, index) {
   const retry = button("secondary", "Try again", { icon: "reuse", compact: true, title: `Draw this ${what} again with a new seed and lock the face`, attrs: { "data-act": "lock-retry" },
     onClick: async () => {
       const drop = ["seed", ...(job.params.start_drawn ? ["image", "start_drawn"] : [])]; // a start frame the run drew is drawn again too
-      const params = Object.fromEntries(Object.entries(job.params).filter(([k]) => !RETRY_DROP.includes(k) && !drop.includes(k)));
+      const params = Object.fromEntries(Object.entries(reusable(job.params)).filter(([k]) => !RETRY_DROP.includes(k) && !drop.includes(k)));
       try { await api.submit(job.kind, job.model, job.kind === "image" ? { ...params, count: 1 } : params); toast(`Drawing the ${what} again`); } catch (e) { toast(e.message, true); }
     } });
   const log = button("quiet", "Show log", { compact: true, title: "Open this job in Monitor", attrs: { "data-act": "lock-log" }, onClick: () => showInMonitor(job.id) });
@@ -674,16 +680,32 @@ export function modelPicker(kind, form) {
   const installed = state.models.filter((m) => m.kind === kind && m.status.state === "installed");
   if (!installed.length)
     return h("div", { class: "card" }, h("p", {}, "No model installed for this yet."), h("a", { class: "btn", href: "#models" }, "Open Models"));
-  if (!installed.some((m) => m.id === form.model)) form.model = installed[0].id;
+  const fits = installed.filter((m) => !tooBig(m)); // a model this Mac cannot hold is never the default
+  if (!fits.some((m) => m.id === form.model)) form.model = (fits[0] || installed.find((m) => m.id === form.model) || installed[0]).id;
   if (installed.length === 1) return null;
+  const big = installed.filter((m) => tooBig(m));
   const chips = installed.map((m) =>
-    h("button", { class: `chip${m.id === form.model ? " on" : ""}`, onclick: (e) => {
+    h("button", { class: `chip${m.id === form.model ? " on" : ""}`, disabled: !!tooBig(m), title: tooBig(m) || null, onclick: (e) => {
       form.model = m.id;
       Object.assign(form, m.defaults);
       chips.forEach((c) => c.classList.toggle("on", c === e.currentTarget));
       form.onModel?.();
     } }, m.name));
-  return h("div", { class: "field" }, h("label", {}, "Model"), h("div", { class: "chips" }, chips));
+  return h("div", { class: "field" }, h("label", {}, "Model"), h("div", { class: "chips" }, chips),
+    big.map((m) => h("small", { class: "menu-why" }, `${m.name} ${tooBig(m).replace(/^N/, "n")}`)));
+}
+
+// ⌘↩ (Ctrl+↩) presses a screen's Make button from anywhere on it, as the button advertises; not from an open dialog, menu or
+// Quick Look, not while a run is being sent, and not for a held key. Returns the function that takes it off again.
+export function makeOnKey(go) {
+  const f = (e) => {
+    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.repeat || e.defaultPrevented || !go.isConnected) return;
+    if (document.querySelector("dialog[open], .menu, .lightbox, .extend-pop, .preset-menu:not([hidden])") || go.disabled || go.hasAttribute("aria-busy")) return;
+    e.preventDefault();
+    go.click();
+  };
+  document.addEventListener("keydown", f);
+  return () => document.removeEventListener("keydown", f);
 }
 
 export async function generate(kind, form, params, button) {

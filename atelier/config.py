@@ -66,16 +66,77 @@ def move_previous_folders(home: Path = Path.home(), volume: Path = Path("/Volume
     return moved
 
 
+_copy_lock = None  # this copy's open, locked file in APP_DIR/running (register_copy)
+
+
+def register_copy() -> None:
+    """Mark this process as a running copy of the app however it was started (the bundle, `uv run atelier`,
+    `-m atelier.app`, --server): an flock on APP_DIR/running/<pid>.lock, held until the process ends (the kernel lets
+    go on a crash too). other_copies() counts the holders."""
+    global _copy_lock
+    import fcntl
+    folder = APP_DIR / "running"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{os.getpid()}.lock"
+    while True:  # another copy may be removing a stale file of the same name (a reused pid) right now
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            if os.stat(path).st_ino == os.fstat(fd).st_ino:
+                break
+        except FileNotFoundError:
+            pass
+        os.close(fd)
+    _copy_lock = fd
+
+
+def _registered_copies() -> set[int]:
+    """Pids that hold a lock in APP_DIR/running, other than this one; stale files (their process ended) go."""
+    import fcntl
+    folder = globals().get("APP_DIR")  # None while this module still imports (_only_copy_starting)
+    out = set()
+    if folder is None or not (folder / "running").is_dir():
+        return out
+    for f in (folder / "running").glob("*.lock"):
+        if not f.stem.isdigit() or int(f.stem) == os.getpid():
+            continue
+        try:
+            fd = os.open(f, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            out.add(int(f.stem))
+        except OSError:  # a lock it cannot take: count it, to be safe
+            out.add(int(f.stem))
+        else:
+            f.unlink(missing_ok=True)  # register_copy checks its file is still the one in the folder
+        finally:
+            os.close(fd)
+    return out
+
+
 def other_copies() -> list:
-    """Other running copies of the app (`-m atelier.app` processes), as psutil processes."""
+    """Other running copies of the app, as psutil processes: the ones that hold a lock (register_copy), and, for a copy
+    of a version from before that, `-m atelier.app` and `atelier` (the entry point `uv run atelier` starts) processes.
+    The MCP server (atelier-mcp) is not a copy: it only talks to the app over HTTP."""
     import psutil
+    pids = _registered_copies()
     out = []
     for p in psutil.process_iter(["pid", "cmdline"]):
         try:
-            if p.info["pid"] != os.getpid() and "atelier.app" in (p.info["cmdline"] or []):
+            cmd = p.info["cmdline"] or []
+            if p.info["pid"] != os.getpid() and (p.info["pid"] in pids or "atelier.app" in cmd or (len(cmd) > 1 and Path(cmd[1]).name == "atelier")):
                 out.append(p)
+                pids.discard(p.info["pid"])
         except psutil.Error:
             continue
+    for pid in pids:  # holds a lock but process_iter missed it: still a copy
+        try:
+            out.append(psutil.Process(pid))
+        except psutil.Error:
+            pass
     return out
 
 
@@ -83,7 +144,10 @@ def _only_copy_starting() -> bool:
     """This process is the app (not a test, a script or an agent's MCP server) and no other copy of it runs."""
     if os.environ.get("ATELIER_HOME") or "atelier.app" not in getattr(sys, "orig_argv", []):
         return False
-    return not other_copies()
+    try:
+        return not other_copies()
+    except Exception:  # psutil gone or half there: an update was cut off in uv sync. Can't tell, so move nothing; this
+        return False  # module must import with the standard library alone, or updates.recover() never gets to run
 
 
 MOVED = move_previous_folders() if _only_copy_starting() else []
@@ -260,7 +324,10 @@ def save_settings(values: dict) -> dict:
             if len(value) > 128 or not value.isprintable() or " " in value:
                 raise ValueError("The access key can have up to 128 characters and no spaces.")
         elif key.endswith("_dir") and value:
-            path = Path(value).expanduser()
+            try:
+                path = Path(value).expanduser()
+            except RuntimeError:  # "~nobody/x": no such user
+                raise ValueError("Use a full path, starting with / (for example /Volumes/Drive/Folder).") from None
             if not path.is_absolute():
                 raise ValueError("Use a full path, starting with / (for example /Volumes/Drive/Folder).")
             try:
@@ -292,12 +359,12 @@ def _resolve() -> tuple[Path, Path]:
 MODELS, HOME = _resolve()  # HOME is the data folder
 STORAGE_WARNING = ""
 try:
-    for _d in (MODELS / "hf", MODELS / "engines", HOME / "outputs", HOME / "uploads", HOME / "logs"):
+    for _d in (MODELS / "hf", MODELS / "engines", HOME / "outputs", HOME / "uploads", HOME / "logs", HOME / "loras"):
         _d.mkdir(parents=True, exist_ok=True)
 except OSError as e:  # e.g. the external drive is unplugged: start anyway on the internal disk and say so in the UI
     STORAGE_WARNING = f"Could not use {_d} ({e.strerror}). Using {APP_DIR} until the folder is back."
     MODELS, HOME = APP_DIR / "models", APP_DIR
-    for _d in (MODELS / "hf", MODELS / "engines", HOME / "outputs", HOME / "uploads", HOME / "logs"):
+    for _d in (MODELS / "hf", MODELS / "engines", HOME / "outputs", HOME / "uploads", HOME / "logs", HOME / "loras"):
         _d.mkdir(parents=True, exist_ok=True)
 
 HF_CACHE = MODELS / "hf"
@@ -305,17 +372,18 @@ ENGINES = MODELS / "engines"
 OUTPUTS = HOME / "outputs"
 UPLOADS = HOME / "uploads"
 LOGS = HOME / "logs"
+LORAS = HOME / "loras"  # the LoRA library: .safetensors files the owner puts there (atelier/loras.py)
 JOBS_FILE = HOME / "jobs.jsonl"
 
 # Every Hugging Face download (mflux, diffusers, our own) lands in the models folder. Set before those libraries import.
 os.environ["HF_HUB_CACHE"] = str(HF_CACHE)
 # Plain HTTP, not Xet: a Xet transfer hung for good with no error (BiRefNet, 2026-12-04), while HTTP times out after
-# 10 s without bytes, so models._download can resume and retry
+# 10 s without bytes, so models._download can retry
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 
 def paths() -> dict:
-    return {"models": str(MODELS), "data": str(HOME), "settings": str(SETTINGS_FILE), "logs": str(LOGS), "warning": STORAGE_WARNING}
+    return {"models": str(MODELS), "data": str(HOME), "settings": str(SETTINGS_FILE), "logs": str(LOGS), "loras": str(LORAS), "warning": STORAGE_WARNING}
 
 
 def uv() -> str:

@@ -18,13 +18,17 @@ uv run pytest                            # tests, no models needed
 ./scripts/build_app.sh                   # dist/DeNoir Studio.app
 ```
 
-Data (models, outputs) goes to `$ATELIER_HOME`, else `/Volumes/AI/Atelier`, else `~/Library/Application Support/Atelier`. Set `ATELIER_HOME=/tmp/atelier-dev` to work against an empty folder.
+Data (models, outputs) goes to `$ATELIER_HOME`, else `/Volumes/AI/<name>` when a drive named AI is mounted, else `~/Library/Application Support/<name>`, where `<name>` is the brand name (`config.py`; today `/Volumes/AI/DeNoir Studio`). Folders under a previous name move to it at start. Set `ATELIER_HOME=/tmp/atelier-dev` to work against an empty folder.
 
 The product is **DeNoir Studio**. Its name, logo, bundle id and folder names come only from `atelier/ui/brand/brand.json`: never type the product name in code, and never use the old name **Atelier** in anything new: names, IDs, SKUs, App Store fields, anything users or Apple see (owner, 2026-12-04). Atelier survives only inside: the Python package, env vars (`ATELIER_HOME`) and the Bonjour type `_atelier._tcp`.
 
+## Maintainer handbook
+
+Read `docs/handbook/README.md` before changing code in an unfamiliar area, when a build, test or release step fails, and before a release. It routes each task to the page with the invariants, recipes and known traps.
+
 ## Rules
 
-- Every change to what a screen looks like or how it behaves also updates the design canvas (Claude Design artifact 0a2927e9-91cf-4daf-a283-08ee24ec000a, backup ~/Documents/atelier-design): the matching "Current ·" boards are recaptured with tools/mac-capture/ (owner, 2026-12-05: "everything need to be up-to-date"). Only one agent publishes to the canvas at a time; when another is publishing, leave a note in ~/Documents/atelier-design/PENDING-CANVAS.md instead.
+- Every change to what a screen looks like or how it behaves also updates the design canvas (Claude Design artifact 0a2927e9-91cf-4daf-a283-08ee24ec000a, backup ~/Documents/denoir-design): the matching "Current ·" boards are recaptured with tools/mac-capture/ (owner, 2026-12-05: "everything need to be up-to-date"). The backup is the git repo KsiBart/denoir-design, the copy other agents read (owner, 2026-12-20): commit and push it with every capture and every canvas publish (`project/` re-exported from the canvas, `assets/`, the capture scripts). Only one agent publishes to the canvas at a time; when another is publishing, leave a note in ~/Documents/denoir-design/PENDING-CANVAS.md instead.
 
 - **Keep layers apart.** UI → `server.py` (HTTP) → `jobs.py` → `engines/*`. Engines never import the server; the UI never assumes an engine.
 - **One engine per file**, loaded lazily through `engines.ENGINES`. A heavy import (torch, mlx) belongs inside the engine module, never at the top of `server.py`, `jobs.py` or `models.py`.

@@ -6,7 +6,7 @@
 import { api, jobsOf, screenOf, setting, state, subscribe } from "../store.js";
 import { button, didntFinish, icon, pill, statusText, stopButton } from "../kit.js";
 import { h, pct, toast } from "../ui.js";
-import { plainPrompt, RETRY_DROP } from "./studio.js";
+import { plainPrompt, RETRY_DROP, reusable } from "./studio.js";
 
 const KIND = { image: "Image", video: "Video", faceswap: "Face Swap", upscale: "Upscale", remove_background: "Remove background", avatar: "Avatar" };
 const ICON = {
@@ -158,7 +158,7 @@ export function openQueue() {
       h("span", { class: "q-icon q-err" }, icon("alert")),
       h("div", { class: "q-text" }, h("b", {}, d.line), h("small", { title: d.reason || null }, [ago(j.finished || j.created), why].filter(Boolean).join(" · "))),
       button("secondary", "Try again", { compact: true, onClick: async () => {
-        try { await api.submit(j.kind, j.model, Object.fromEntries(Object.entries(j.params).filter(([k]) => !RETRY_DROP.includes(k)))); forget(); }
+        try { await api.submit(j.kind, j.model, Object.fromEntries(Object.entries(reusable(j.params)).filter(([k]) => !RETRY_DROP.includes(k)))); forget(); }
         catch (e) { toast(e.message, true); }
       } }),
       button("quiet", "", { icon: "close", title: `Dismiss ${d.line}`, compact: true, onClick: forget }));

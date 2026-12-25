@@ -14,9 +14,9 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import config, crashlog, engines, long_video, posters, safety
+from . import config, crashlog, engines, long_video, loras, posters, safety
 from .engines import memory
-from .models import BY_ID
+from .models import BY_ID, CONTROL_MODEL, installed_revision, unsupported
 
 
 def to_trash(path: Path) -> Path:
@@ -75,6 +75,17 @@ def _unlink(rel: str) -> None:
     posters.remove(rel)
 
 
+def _run_current(engine, work: Job, model, progress) -> list:
+    """engine.run, on the engine's own thread; first the engine drops weights that an update replaced since it loaded
+    them (its caches know the model, not the version)."""
+    now, loaded = installed_revision(model), vars(engine).setdefault("_revisions", {})
+    if loaded.get(model.id, now) != now:
+        engine.unload()
+        loaded.clear()
+    loaded[model.id] = now
+    return engine.run(work, model, progress)
+
+
 class Queue:
     def __init__(self):
         self.jobs: dict[str, Job] = {}
@@ -95,9 +106,14 @@ class Queue:
 
     # --- public ---------------------------------------------------------------------------------------
     def submit(self, kind: str, model: str, params: dict) -> Job:
-        if model not in BY_ID or BY_ID[model].kind != ("image" if kind == "avatar" else kind):  # an avatar is drawn by an image model
+        if model not in BY_ID or kind == "control" or BY_ID[model].kind != ("image" if kind == "avatar" else kind):  # an avatar is drawn by an image model; the control add-on runs no jobs
             raise ValueError(f"unknown {kind} model: {model}")
         p = params or {}
+        if lack := unsupported(BY_ID[model], kind, p):  # e.g. an edit on a model without an edit pipeline
+            raise ValueError(lack)
+        if no_room := memory.refusal(BY_ID[model]):  # a model this Mac cannot hold would swap it to a halt
+            raise ValueError(no_room)
+        loras.check(BY_ID[model], kind, p)  # params.loras: files of the LoRA folder that fit this model (ValueError otherwise)
         if safety.blocked(p.get("prompt"), p.get("description"), *(p.get("scene_prompts") or [])):
             crashlog.log.warning("job refused by the minors safety block")
             raise ValueError(safety.REFUSAL)
@@ -296,6 +312,8 @@ class Queue:
             try:
                 outputs = self._run(job)
                 job.outputs = [rel for p in outputs if (config.OUTPUTS / (rel := str(p.relative_to(config.OUTPUTS)))).exists()]  # not images deleted meanwhile
+                if not job.outputs:  # a finished job with nothing in it would be an empty card in every gallery
+                    raise RuntimeError("Nothing was made. Try again.")
                 posters.add(job)  # while still running: a poll that sees done also sees params.duration (and the history line has it)
                 job.finished, job.state, job.progress = time.time(), "done", 1.0  # finished first: whoever reads done reads it too
             except Cancelled:
@@ -348,14 +366,16 @@ class Queue:
         # subprocess that holds nothing between runs: checked every time
         size = (engines.output_megapixels(work), engines.clip_seconds(work), bool(work.params.get("tail")),  # a long video's clip: its own length, never the whole; later clips carry a tail
                 engines.output_megapixels(work, least=True))
-        if memory.over_own_cap(memory.need(BY_ID[work.model], *size)) and engines.unload_idle(name, self._busy_engines(job)):
+        extra = loras.size_gb(work.params) if work.kind == "image" else 0  # the files load next to the model before they are baked in
+        control = CONTROL_MODEL.peak_gb if work.params.get("control") else 0
+        if memory.over_own_cap(memory.need(BY_ID[work.model], *size, extra_gb=extra, control_gb=control)) and engines.unload_idle(name, self._busy_engines(job)):
             progress(0, "Freeing memory")  # even when this engine is loaded: it may be about to load another model
             crashlog.log.info("job %s: unloaded idle models to stay under half the Mac's memory", job.id)
         if name not in engines._loaded or name == "facefusion":
-            self._wait_for_memory(job, name, progress, BY_ID[work.model], *size)
+            self._wait_for_memory(job, name, progress, BY_ID[work.model], *size, extra_gb=extra, control_gb=control)
         try:
             engine = engines.get(name, busy=self._busy_engines(job))
-            return engines.on_own_thread(name, engine.run, work, BY_ID[work.model], progress)
+            return engines.on_own_thread(name, _run_current, engine, work, BY_ID[work.model], progress)
         except Cancelled:
             raise
         except Exception as e:  # out of memory next to an idle model kept loaded: free it and try once more
@@ -364,13 +384,13 @@ class Queue:
             crashlog.log.warning("job %s ran out of memory; freed idle models, trying again: %s", job.id, e)
             progress(0, "Freeing memory, trying again")
             engine = engines.get(name, busy=self._busy_engines(job))
-            return engines.on_own_thread(name, engine.run, work, BY_ID[work.model], progress)
+            return engines.on_own_thread(name, _run_current, engine, work, BY_ID[work.model], progress)
 
-    def _wait_for_memory(self, job: Job, name: str, progress, model=None, megapixels: float = 0, seconds: float = 0, later: bool = False, least_mp: float = 0) -> None:
+    def _wait_for_memory(self, job: Job, name: str, progress, model=None, megapixels: float = 0, seconds: float = 0, later: bool = False, least_mp: float = 0, extra_gb: float = 0, control_gb: float = 0) -> None:
         """Before a model loads: if its peak does not fit in the memory macOS can hand out, free this copy's idle
         models, then wait (Cancel works) until it fits, or fail after MEMORY_WAIT. Runs on the worker thread."""
         model = model or BY_ID[job.model]
-        need, freed = memory.need(model, megapixels, seconds, later, least_mp), False
+        need, freed = memory.need(model, megapixels, seconds, later, least_mp, extra_gb, control_gb), False
         deadline = time.monotonic() + MEMORY_WAIT
         while text := memory.shortfall(need):
             if not freed and (freed := engines.unload_idle(name, self._busy_engines(job))):
@@ -413,7 +433,7 @@ class Queue:
     def _load_history(self):
         if not config.JOBS_FILE.exists():
             return
-        text = config.JOBS_FILE.read_text()
+        text = config.JOBS_FILE.read_text(errors="replace")  # damaged bytes become lines that fail to parse below, not a crash at start
         if text and not text.endswith("\n"):  # the last write was cut short by a crash: start the next record on a new line
             with open(config.JOBS_FILE, "a") as f:
                 f.write("\n")
@@ -446,7 +466,7 @@ class Queue:
         copy on the same data folder added since are kept; only jobs this copy deleted are dropped."""
         with self._cv:
             on_disk: dict[str, dict] = {}
-            for line in config.JOBS_FILE.read_text().splitlines() if config.JOBS_FILE.exists() else []:
+            for line in config.JOBS_FILE.read_text(errors="replace").splitlines() if config.JOBS_FILE.exists() else []:
                 try:
                     j = json.loads(line)
                     on_disk[j["id"]] = j

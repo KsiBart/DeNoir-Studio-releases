@@ -125,6 +125,9 @@ Two problems found on the way, both fixed in the app:
   and the likeness score. Up to 4. Files get a new random suffix when replaced, so no cache shows an old face.
 - `state`: `creating` while its drawing job runs, `ready`, or `error` (the job failed or was cancelled before it drew
   anything; the server settles it when it reads the avatar).
+  A cancelled or failed redraw of an avatar that still has its references leaves it `ready` (`draft` for one from
+  photos), never `error`: the references are intact. Replacing the references (`PATCH` with `photos`) is a 409 while a
+  queued or running job uses the avatar, as deleting it is.
 - Deleting an avatar removes its folder; results made with it stay in the Gallery.
 
 ### Jobs
@@ -294,7 +297,8 @@ The older `{name, photos}` call (photos used as they are, one face each) stays f
 - **Maximum 3** (`avatars.MAX_TEAM`): 3 scored like 2. The UI says "2 work best" because faces are smaller with 3.
 - **Face lock only where it helps.** The swap made good faces slightly less alike (0.86 → 0.85) and lifted weak, small
   ones (0.66 → 0.73), so on pictures a face is locked only when it is below 0.75 like its avatar (`LOCK_BELOW`). Faces
-  are paired with avatars by likeness (best total, `avatars.pair`) and locked one avatar at a time on its own face
+  are paired with avatars by likeness (best total, `avatars.pair`; with fewer faces than avatars, which avatars they are
+  is tried too, so a picture of only the second person finds them) and locked one avatar at a time on its own face
   (FaceFusion `--face-selector-mode reference` at that face's place). Videos are always locked.
 - **Clothes.** Everyone wears the reference's black t-shirt unless the scene names clothes; head-only references did
   not change that. Named outfits are followed ("Mira in a red coat, Kofi in a green sweater").
