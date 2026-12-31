@@ -93,7 +93,7 @@ export function openCompare(job) {
       h("div", { class: `compare-grid${n > 4 ? " wide" : ""}${keep.size ? " some" : ""}` }, j.outputs.map((path, i) => {
         const on = keep.has(i), s = seed(path);
         return h("figure", { class: on ? "on" : "", onclick: () => toggle(i), ondblclick: () => lightbox(j, { index: i }) },
-          media(path),
+          media(path, { large: true }), // its own URL: zoomed, WebKit would show the strip thumbnail's small decode
           h("button", { type: "button", class: "keep", "aria-pressed": String(on), "aria-label": `Keep image ${i + 1}`, title: `Keep or drop (${i + 1})`, "data-f": `k${i}`,
             html: `${HEART}<span>Keep</span>${i < 9 ? `<kbd aria-hidden="true">${i + 1}</kbd>` : ""}`, onclick: (e) => { e.stopPropagation(); toggle(i); } }),
           h("figcaption", { class: "g-pill" }, `${i + 1}${s != null ? ` · seed ${s}` : ""}`),

@@ -503,7 +503,7 @@ function empty() {
   const ff = ffInstalled();
   const el = emptyState({ pictures: ["face-1.jpg", "face-2.jpg", "face-3.jpg"].map((f) => `assets/samples/${f}`),
     title: "Make your first avatar",
-    text: "Draw a person once — a portrait, a side view and a full body — then pick them in Image or Video and they keep the same face.",
+    text: "Draw a person once: a portrait, a side view and a full body. Then pick them in Image or Video, and they keep the same face.",
     actions: [tile(DESCRIBE, "Describe a person", "Age, face, hair, eyes, marks. Best for fictional characters.", h("span", {}, "Describe… ", h("kbd", {}, "⌘N")), "describe"),
       state.features?.avatar_photos !== false && tile(CAMERA, "From photos", "1–4 photos of someone who agreed to it; you pick the person.", "Choose photos…", "photos")],
     foot: ["Takes about 2 minutes on this Mac · ", ff ? "Face lock uses FaceFusion, installed" : ["Face lock needs FaceFusion · ", h("a", { class: "link-btn", href: "#models" }, "Install it")]] }); // a normal accent link (R4 #86)

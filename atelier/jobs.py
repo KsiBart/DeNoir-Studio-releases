@@ -106,7 +106,7 @@ class Queue:
 
     # --- public ---------------------------------------------------------------------------------------
     def submit(self, kind: str, model: str, params: dict) -> Job:
-        if model not in BY_ID or kind == "control" or BY_ID[model].kind != ("image" if kind == "avatar" else kind):  # an avatar is drawn by an image model; the control add-on runs no jobs
+        if model not in BY_ID or kind in ("control", "select") or BY_ID[model].kind != ("image" if kind == "avatar" else kind):  # an avatar is drawn by an image model; the helpers run none
             raise ValueError(f"unknown {kind} model: {model}")
         p = params or {}
         if lack := unsupported(BY_ID[model], kind, p):  # e.g. an edit on a model without an edit pipeline

@@ -65,6 +65,7 @@ function badgeOf(j) {
   if (j.kind === "remove_background") return pillEl("", I.cutout, "No background");
   if (p.edit_image) return pillEl("", I.edited, "Edited");
   if (p.extend) return pillEl("", I.extended, "Extended");
+  if (p.area) return pillEl("", I.edited, "Area edited");
   return null;
 }
 
@@ -282,7 +283,7 @@ export function galleryView() {
     pane.replaceChildren(...[head, // native replaceChildren writes undefined/false as text: only nodes go in
       h("div", { class: "g-pv-wrap" },
         h("button", { type: "button", class: `g-pv${j.kind === "remove_background" ? " cutout" : ""}`, title: "Open large (Space)", "aria-label": "Open large", onclick: () => look(j, i) },
-          video ? h("img", { src: `/api/jobs/${j.id}/poster?index=${i}`, alt: "" }) : media(out),
+          video ? h("img", { src: `/api/jobs/${j.id}/poster?index=${i}`, alt: "" }) : media(out, { large: true }),
           n > 1 && pillEl("g-of", null, `${i + 1} of ${n}`)),
         n > 1 && h("div", { class: "g-dots" }, j.outputs.map((_, k) => h("button", { type: "button", "aria-label": `${video ? "Video" : "Image"} ${k + 1} of ${n}`, "aria-current": k === i ? "true" : null,
           onclick: () => { at = k; renderInfo(); pane.querySelectorAll(".g-dots button")[k]?.focus(); } }, h("i"))))),
@@ -294,6 +295,7 @@ export function galleryView() {
         row(p.steps ? "Seed · steps" : "Seed", seed != null && [seed, p.steps].filter((x) => x != null).join(" · ")),
         row("Follows", p.control && `${p.control === "pose" ? "A photo's pose" : "A photo's depth"} · ${Math.round((p.control_strength ?? 0.8) * 100)}%`),
         row("LoRA", Array.isArray(p.loras) && p.loras.length > 0 && p.loras.map((l) => `${String(l.name).replace(/\.safetensors$/i, "")} ${l.scale}`).join(", ")), // as Quick Look
+        row("Area", p.area && (p.area_note || (p.prompt && !p.area.remove ? "Changed, the rest untouched" : "Removed, the rest untouched"))),
         row("Length", video && length && fmt.duration(length)),
         row("Made", [fmt.date(j.created), jobTime(j)].filter(Boolean).join(" · ")), // as Quick Look: "Today, 15:18 · 18 s"
         [h("dt", {}, "Files"), files]),

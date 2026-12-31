@@ -10,7 +10,7 @@ export const subscribe = (fn) => (listeners.add(fn), () => listeners.delete(fn))
 const emit = (what) => listeners.forEach((fn) => fn(what));
 
 // The server names the field that is wrong ("edit_image: not a picture this app can read"); people never see that.
-const FIELDS = { image: "The photo", edit_image: "The photo", control_image: "The photo", source: "The face", target: "The target", start_image: "The start image" };
+const FIELDS = { image: "The photo", end_image: "The end photo", edit_image: "The photo", control_image: "The photo", source: "The face", target: "The target", start_image: "The start image" };
 const plainDetail = (d) => {
   const m = typeof d === "string" && /^([a-z_]+): (.+)$/.exec(d);
   if (!m || !FIELDS[m[1]]) return d;
@@ -71,6 +71,7 @@ export const api = {
   deletePreset: (kind, label) => call("DELETE", `/api/prompts/presets?kind=${kind}&label=${encodeURIComponent(label)}`),
   useSample: (file) => call("POST", `/api/samples/${encodeURIComponent(file)}`),
   faces: (name) => call("GET", `/api/uploads/${encodeURIComponent(name)}/faces`),
+  findObject: (name, at) => call("POST", `/api/uploads/${encodeURIComponent(name)}/select`, at), // {x, y, wider?: 1|2}: the thing at a click, or the larger one it belongs to; {background: true}: all but the subject. A mask upload
   upload: (file) => call("PUT", `/api/uploads/${encodeURIComponent(file.name)}`, file, true),
   settings: async () => { state.settings = await call("GET", "/api/settings"); applyTheme(); emit("settings"); },
   saveSettings: async (values) => {

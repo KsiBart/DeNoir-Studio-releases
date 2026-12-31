@@ -133,7 +133,7 @@ The block on sexual content involving minors (`atelier/safety.py`) holds whateve
 | `scripts/apply_brand.sh` | regenerates everything derived from the brand | after brand edits |
 | `scripts/build_icons.sh`, `scripts/render.sh` | app icon set; headless-Chrome HTML/SVG to PNG | icon changes |
 | `scripts/dmg/background.html` | DMG window template (`{{NAME}}`) | DMG look |
-| `scripts/build_marketing.sh`, `marketing/banner.html` | screenshots and banners (script broken, see Gotchas) | marketing pictures |
+| `scripts/build_marketing.sh`, `marketing/banner.html` | the README's banner and the social picture | marketing pictures |
 | `tests/test_brand.py`, `tests/test_edge_settings.py` | brand rules, switch gates, settings validation | every change here |
 | `docs/TRADEMARK.md` | name clearance record | before any naming decision |
 
@@ -210,19 +210,19 @@ Done when: `uv run pytest tests/test_brand.py tests/test_first_launch.py` passes
 
 Done when: the switch's row in the table above matches what you see, and `GET /api/info` reports it as `false`. With the file back to all `true`, `uv run pytest tests/test_brand.py` passes. That test asserts `avatar_photos` is `True` (and other tests may expect a feature to be on), so do not commit a switched-off value to the shared branch.
 
-### Refresh marketing pictures (script needs repair first)
+### Refresh the README's screens and the banners
 
-1. In `scripts/build_marketing.sh`, replace the `before=...` line, the `monitor_layout` loop and the restoring `curl` with one `shoot monitor ...` call, and update the two monitor images referenced by `README.md`.
-2. Start your own instance with `ATELIER_HOME=<temp> uv run python -m atelier.app --server` and take its address from `<temp>/server.json`. Set the `API=` line in `scripts/build_marketing.sh` to it.
-3. Fill that home with content fit to publish. Screenshots without model weights need capture tooling that is not in this repository (unverified, from session 2026-12-06); maintainer-local notes are kept outside this repository.
-4. Run the script, then look at every PNG at full size before committing.
+The README's pictures are `docs/screens/*.jpg` (2000x1250) and `banner.jpg`. They ship with a release; `marketing/` does not, which is why the public page showed broken pictures until 0.10.0. The website uses the same shots.
 
-Done when: `git status` shows only the intended `marketing/` files and none contains private content.
+1. Start your own instance (`ATELIER_HOME=<temp>`, its own port) and fill it with results fit to publish: made by the real models, fictional people only.
+2. In the design repository run `tools/mac-capture/show.cjs` through `run.cjs` with `CAP_BASE`, `CAP_OUT` and `SHOW_IDS` (its first lines say how). It takes every screen at 2880x1800.
+3. `sips -s format jpeg -s formatOptions 82 -z 1250 2000 <shot>.jpg --out docs/screens/<screen>.jpg` for each, then `scripts/build_marketing.sh` for the banners.
+4. Look at every picture at full size: no private content, no old name, no path of your own.
+
+Done when: `git archive HEAD | tar -t | grep docs/screens` lists every picture the README names.
 
 ## Gotchas
 
-- Symptom: `build_marketing.sh` stops with `KeyError: 'monitor_layout'` after six screenshots, with no banners -> Cause: the setting was removed with the Graphs/Dashboard switch; `set -e` ends the script at `before=$(...)` -> Fix: see the recipe above. (code)
-- Symptom: marketing screenshots show real private results -> Cause: the script uses `http://127.0.0.1:7860`, which is whatever listens there, normally the installed app, while a second dev server takes 7861. It overwrites `marketing/screen-*.png` with what that instance shows -> Fix: point it at your own instance. (code)
 - Symptom: after a rename, models and results are gone although `previous_names` is right -> Cause: the move runs only when `-m atelier.app` is in `sys.orig_argv`, no other copy runs and `ATELIER_HOME` is unset. `uv run atelier` does not match, and can write files into the new-name folder, which then blocks the move -> Fix: start the first time with the launcher or `uv run python -m atelier.app`; if already blocked, merge the folders by hand without deleting either. (code, from reading; not run)
 - Symptom: the app will not start after a hand edit of `settings.json` (`AttributeError ... 'items'`) -> Cause: `_stored()` catches bad JSON but not valid JSON that is not an object -> Fix: make it an object or remove the file. (code)
 - Symptom: an impossible value such as an unknown theme is in effect -> Cause: stored values are validated on save only, not on read -> Fix: change settings through the API or UI. (code)
@@ -259,5 +259,4 @@ All tests should pass. The gate tests in `tests/test_brand.py` monkeypatch `conf
 - [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md): partly stale here. It gives the settings path under the old name, and its Settings table lacks `low_memory`, `check_updates`, `check_model_updates` and the prompt helper keys.
 - [`AGENTS.md`](../../AGENTS.md): naming rules are current; its "Run" section still names the data folders after the old name.
 - [`docs/API.md`](../API.md): stale in two places. It gives the `server.json` path under the old name, and lists `/api/info` without `brand` and `features`.
-- [`docs/STATUS.md`](../STATUS.md): lists `build_marketing.sh` as a working step; it is not.
 - [`docs/TRADEMARK.md`](../TRADEMARK.md): name search; the recorded decision is not to file.

@@ -197,7 +197,8 @@ Done when: smoke import and `uv run pytest` pass on the merged tree.
 
 ### Layout and WebKit
 
-- Result tiny in the app, fine in Chrome -> WebKit reuses the thumbnail's decode -> the large view uses `?view` (`media(path, { large: true })`) and container units, since percentage heights do not resolve in the stage grid. A paused video draws no frame without `#t=0.1`. (code comments)
+- Result tiny in the app, fine in Chrome -> WebKit reuses the thumbnail's decode -> the large view uses `?view` (`media(path, { large: true })`) and container units, since percentage heights do not resolve in the stage grid. `naturalWidth` is the small decode's too: Edit area painted a 91x120 mask for an 896x1184 picture and captions said 91x120, in the app only. Anything shown large, measured or drawn on takes `wholeUrl(url)` from `ui.js`. (2026-12-31) A paused video draws no frame without `#t=0.1`. (code comments)
+- Pinch does nothing in the app, zooms in Chrome -> WebKit sends `gesturestart` and `gesturechange`, not ctrl + wheel, to a page that takes them -> handle both (`views/area.js`). (seen with `scripts/webkit_probe.py`, 2026-12-31)
 - Window or sidebar pushed sideways by a long name -> a `1fr` column cannot shrink below its content -> `minmax(0, 1fr)` and `min-width: 0` on every level down. (code)
 - Selected tile's highlight cut off -> a horizontal scroller clips vertically too -> keep top padding on `.strip`. (code comment)
 - Jagged chip borders -> fractional heights -> give line heights in whole pixels; judge on a Retina screen. (unverified, from session 2026-12-03)

@@ -8,7 +8,7 @@ full-resolution PNG, so a 4K picture keeps every pixel and only the mask edge is
 import numpy as np
 import torch
 from huggingface_hub import try_to_load_from_cache
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 from safetensors.torch import load_file
 
 from .. import config
@@ -18,6 +18,7 @@ from .memory import cap_torch, empty_torch_cache
 
 SIZE = 1024
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+BAND = 0.012  # Edit area's Background: this share of the longer side inside the subject's outline is redrawn too, so hair meets the new background
 DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 
 
@@ -26,6 +27,14 @@ def cut_out(im: Image.Image, mask: Image.Image) -> Image.Image:
     out = im.convert("RGB")
     out.putalpha(mask.convert("L").resize(out.size, Image.Resampling.BILINEAR))
     return out
+
+
+def behind(mask: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Everything but the subject (L, 255 = background, `size`), with a thin band of the subject's edge."""
+    k = min(1.0, SIZE / max(size))  # eaten into on a small copy: the filter's work grows with the picture, 23 s on a 12 MP photo
+    small = mask.resize((max(1, round(size[0] * k)), max(1, round(size[1] * k))), Image.Resampling.BICUBIC).point(lambda v: 255 if v > 127 else 0)
+    small = small.filter(ImageFilter.MinFilter(int(max(small.size) * BAND) // 2 * 2 + 1))
+    return small.resize(size, Image.Resampling.BICUBIC).point(lambda v: 0 if v > 127 else 255)
 
 
 class Engine:
@@ -43,6 +52,10 @@ class Engine:
         net.load_state_dict({k: v.float() for k, v in load_file(weights).items()})
         self._net = net.eval().to(DEVICE)
 
+    def _bytes(self) -> int:
+        """Its own size: torch's count is the whole process's, a loaded video model's too."""
+        return sum(p.nbytes for p in (*self._net.parameters(), *self._net.buffers())) if self._net else 0
+
     def mask(self, im: Image.Image) -> Image.Image:
         """The subject's mask at SIZE×SIZE (L: 255 = keep)."""
         x = np.asarray(im.convert("RGB").resize((SIZE, SIZE), Image.Resampling.BILINEAR), dtype=np.float32) / 255
@@ -50,6 +63,24 @@ class Engine:
         with torch.inference_mode():
             pred = self._net(x).sigmoid()[0, 0].float().cpu().numpy()
         return Image.fromarray((pred * 255).round().astype(np.uint8), "L")
+
+    def background(self, model, src) -> Image.Image:
+        """Edit area's Background: what is behind the subject of a picture, as a mask of its size. Runs beside the queue
+        on this engine's own thread (server.select_object)."""
+        with Image.open(src) as f:
+            im = ImageOps.exif_transpose(f).convert("RGB")
+        cap_torch()
+        if self._net is None:
+            self._load(model)
+        try:
+            mask = self.mask(im)
+        finally:
+            if DEVICE == "mps":
+                empty_torch_cache()
+                MEMORY["birefnet"] = self._bytes()
+        if mask.getextrema()[1] < 128:
+            raise ValueError("No clear subject in this picture. Mark the background with the brush")
+        return behind(mask, im.size)
 
     def run(self, job, model, progress):
         src = config.UPLOADS / job.params["image"]
@@ -65,7 +96,7 @@ class Engine:
         finally:
             if DEVICE == "mps":
                 empty_torch_cache()
-                MEMORY["birefnet"] = torch.mps.current_allocated_memory()
+                MEMORY["birefnet"] = self._bytes()
         progress(0.8, f"Cutting out {im.width}×{im.height}")
         out = output_path(job, "png")
         cut_out(im, mask).save(out)

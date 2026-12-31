@@ -8,7 +8,7 @@
 //   makeRow(btn, reason) -> <div>          the Make button with its one-line reason under it;
 //       row.setReason(text, disabled): "Install a video model first" (disabled) or "Joins the queue · Waiting #2" (queueLine).
 //   icon(name) -> <span>                    ICONS: more, download, trash, stop, queue, alert, close, plus, image, video, face,
-//       upscale, cutout, extend, edit, animate, heart, refine, swap, copy, finder, reuse, info, open, chevron, sparkle
+//       upscale, cutout, extend, area, erase, undo, redo, edit, animate, heart, refine, swap, copy, finder, reuse, info, open, chevron, sparkle
 //   moreMenu(items, opts) -> <button>      the ⋯ icon button ("More"). items: [{label, icon, run, kbd, title, disabled, danger, href}]
 //       or "-" for a separator, or a function returning that list (read when it opens). opts {trash, remove, compact, label}:
 //       trash: run | {run, disabled, title} adds "Move to Trash ⌘⌫" last, separated, red (files; follow with trashResult's
@@ -85,6 +85,10 @@ export const ICONS = {
   upscale: svg('<path d="M4 14v6h6M20 10V4h-6M4 20l7-7M20 4l-7 7"/>'),
   cutout: svg('<path d="M4 4h4M4 4v4M20 4h-4M20 4v4M4 20h4M4 20v-4M20 20h-4M20 20v-4"/><circle cx="12" cy="11" r="3"/>'), // the Gallery badge's cut-out (was a bulb)
   extend: svg('<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M3 9V3h6M21 15v6h-6M3 15v6h6M21 9V3h-6"/>'),
+  area: svg('<path d="M4 8V6a2 2 0 0 1 2-2h2M12 4h2M18 4a2 2 0 0 1 2 2v2M4 12v2M4 18a2 2 0 0 0 2 2h2"/><path d="M12.5 20.5 11 17l7.5-7.5 3 3L14 20z"/>'), // a marked area and a brush
+  erase: svg('<path d="m8.5 19-4.6-4.6a1.6 1.6 0 0 1 0-2.3l8.2-8.2a1.6 1.6 0 0 1 2.3 0l5.7 5.7a1.6 1.6 0 0 1 0 2.3L13 19z"/><path d="m8 8 8 8M8.5 19H20"/>'),
+  undo: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
+  redo: svg('<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>'),
   edit: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>'),
   animate: svg('<rect x="2.5" y="6" width="13" height="12" rx="3"/><path d="M15.5 10.5 21 7.5v9l-5.5-3"/>'), // Video's camera: a hand-off, never ▶ (R4 #32)
   heart: svg('<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.1a4.3 4.3 0 0 1 7.5 2.7C19.5 15.4 12 20 12 20z"/>'),

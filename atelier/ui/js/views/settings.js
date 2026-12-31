@@ -95,17 +95,18 @@ const ICON_FOLDER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2
 const ICON_DRIVE = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 12h.01"/></svg>';
 let storageInfo = null; // GET /api/storage, fetched when Settings opens and after a folder changes
 
+// Where a folder is, as Finder's path bar: the drive, then the folders on it
+function pathRow(f, path) {
+  if (!f) return h("div", { class: "set-path", title: path }, h("span", { class: "set-path-mid" }, path));
+  return h("div", { class: "set-path", title: path }, h("span", { class: `set-path-ic${f.external ? " ext" : ""}`, html: f.external ? ICON_DRIVE : ICON_FOLDER }),
+    h("span", { class: "set-path-drive" }, f.drive), h("span", { class: "set-path-mid" }, ["", ...f.folders.slice(0, -1)].join(" › ") + " ›"),
+    h("span", { class: "set-path-end" }, f.folders.at(-1) ?? ""));
+}
 // A folder as Finder shows it: the drive, the folders on it, then what it holds and the space left on that drive
 function folder(key, title, hint, what) {
   const s = state.settings, f = storageInfo?.[what === "models" ? "models" : "data"];
   const isCustom = !!s.values[key];
-  const where = h("div", { class: "set-path", title: f?.path ?? s.paths[what] });
-  if (f) {
-    const mid = f.folders.slice(0, -1);
-    where.append(h("span", { class: `set-path-ic${f.external ? " ext" : ""}`, html: f.external ? ICON_DRIVE : ICON_FOLDER }),
-      h("span", { class: "set-path-drive" }, f.drive), h("span", { class: "set-path-mid" }, ["", ...mid].join(" › ") + " ›"),
-      h("span", { class: "set-path-end" }, f.folders.at(-1) ?? ""));
-  } else where.append(h("span", { class: "set-path-mid" }, s.paths[what]));
+  const where = pathRow(f, f?.path ?? s.paths[what]);
   // No folder dialog outside the app window: type the path instead
   const typePath = () => {
     const shown = [...where.childNodes]; // put back when the path is left as it was
@@ -156,7 +157,7 @@ function storageBody() {
       s.paths.loras && h("div", { class: "set-row full" },
         h("div", { class: "set-folder-head" }, h("div", {}, h("div", { class: "name" }, "LoRA folder"), h("div", { class: "hint" }, ".safetensors files here appear in Image › LoRA.")),
           h("div", { class: "ctl" }, button("secondary", "Show in Finder", { onClick: () => api.open("loras").catch((e) => toast(e.message, true)), attrs: { "data-fk": "show-loras" } }))),
-        h("div", { class: "set-path" }, h("span", { class: "set-path-mid", title: s.paths.loras }, s.paths.loras)))),
+        pathRow(storageInfo?.data?.folders && { ...storageInfo.data, folders: [...storageInfo.data.folders, "loras"] }, s.paths.loras))),
     ...(missing.length ? group("If a drive is missing", missing.map(([k, drive]) =>
       row(h("span", { class: "set-err" }, `${drive} is not connected`),
         k === "models" ? "Models load from the default folder until you connect it again." : "Results save to the default folder until you connect it again.",

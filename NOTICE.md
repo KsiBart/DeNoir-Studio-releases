@@ -15,6 +15,7 @@ DeNoir Studio does not ship any model weights or third-party engines. They are d
 | Z-Image Turbo, Z-Image | Tongyi-MAI (Alibaba) | Apache 2.0 ([Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo), [Z-Image](https://huggingface.co/Tongyi-MAI/Z-Image)) | Yes |
 | Pose & depth control: Z-Image-Turbo-Fun-Controlnet-Union-2.1 | alibaba-pai (Alibaba PAI) | [Apache 2.0](https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1) | Yes |
 | Its helpers: Depth Anything V2 Small, RT-DETR R50, ViTPose base | Depth Anything, PekingU, usyd-community | Apache 2.0 ([depth](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf), [people](https://huggingface.co/PekingU/rtdetr_r50vd_coco_o365), [pose](https://huggingface.co/usyd-community/vitpose-base-simple)) | Yes |
+| Object picker in Edit area: SAM 2.1 tiny | Meta | [Apache 2.0](https://huggingface.co/facebook/sam2.1-hiera-tiny) | Yes |
 | LTX-2.5 | Lightricks | [LTX-2.x Community License Agreement](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x) | Limited: see the licence's terms and thresholds |
 | SeedVR2 7B (upscaler) | ByteDance Seed | [Apache 2.0](https://huggingface.co/ByteDance-Seed/SeedVR2-7B) | Weights loaded from the [numz/SeedVR2_comfyUI](https://huggingface.co/numz/SeedVR2_comfyUI) safetensors copy (Apache 2.0) |
 | FaceFusion 3.9 and its models | Henry Ruhs and contributors | [OpenRAIL-AS](https://github.com/facefusion/facefusion/blob/master/LICENSE.md) | Subject to the use restrictions in the licence |

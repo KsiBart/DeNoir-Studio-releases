@@ -159,7 +159,6 @@ Find the symptom, then open the linked section for the cause, the fix and the ev
 | macOS blocks a downloaded build or offers to delete it | the DMG was not signed and notarized | [build and release](./build-release-and-app-updates.md#gotchas), [diagnostics](./diagnostics-tools-and-troubleshooting.md#gotchas) |
 | A fix in the setup app does not reach users | in-app updates replace only the app code | [build and release](./build-release-and-app-updates.md#gotchas) |
 | No Update button right after publishing | that copy already has the version | [build and release](./build-release-and-app-updates.md#gotchas) |
-| `build_marketing.sh` stops half way or shows private results | it reads a removed setting and uses port 7860 | [configuration](./configuration-brand-and-feature-switches.md#gotchas), [build and release](./build-release-and-app-updates.md#gotchas) |
 | Your DMG install became a launcher | `build_app.sh --install` replaces the app | [build and release](./build-release-and-app-updates.md#gotchas) |
 
 ## Full entries that no page owns

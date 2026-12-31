@@ -54,6 +54,8 @@ In Best both stages use one `torch.Generator`, so stage 2 continues the noise st
 
 **Start image**: `params.image` is an upload name. `engines.opaque` flattens transparency onto white. A plain clip uses the image-to-video pipeline; a clip of a long video uses the condition pipeline. With a start image the prompt may be empty (`engines.video_prompt` returns `STILL_MOTION`).
 
+**End photo** (`params.end_image`): the clip goes through the condition pipeline with the end picture as a keyframe at latent index -1 (and `image` at 0). diffusers dates a keyframe at the first of the 8 frames its latent stands for; `ContinuePipeline.last` moves it to the clip's very last frame. One clip only: the server refuses a length that `is_long`, and the screen says so under the button.
+
 **Sound** is generated with the picture. The torch path passes `audio[0]` to diffusers' `encode_video`. The MLX path decodes sound first (`_sound_mlx`), then streams frames into the MP4 a chunk at a time.
 
 **Sizes, frames, fps, length**:

@@ -109,7 +109,8 @@ The lock runs when `params.face_lock` is not false, the `face_lock` switch is on
 Not vendored. It lives in `<engines>/facefusion` with its own Python 3.13 virtualenv and runs as a subprocess, because its dependencies clash with the app's.
 
 - `VERSION` = `3.9.2`. `_download_source` fetches the tagged tarball (DMG installs have no git), unpacks into `.facefusion.partial` and renames it into place.
-- `_install`: `uv venv` -> `uv pip install -r requirements.txt` -> `facefusion.py force-download --download-scope lite`.
+- `_install`: `uv venv` -> `uv pip install -r requirements.txt` -> `facefusion_models.py`, run with FaceFusion's Python: a swap's own command line up to FaceFusion's checks before a run, which verify its content check and fetch the models that swap needs (the swap model picked in Settings, GFPGAN, the detectors). Another swap model comes with its first swap, through the same checks. Fresh install on 2026-12-28: 26 files, 1.81 GB, plus 0.68 GB of packages; UniFace then came with its first swap.
+- **Never go back to `force-download`**: also with `--download-scope lite` it fetches every model of every processor, 42 GB (found 2026-12-28; the app said 2 GB). Installs from before the fix keep the extra files; FaceFusion works without them.
 - `.install-state` says `unfinished` from the start and `finished` last. `is_installed()` needs that (or no state file, for old installs) plus the venv Python and `.assets/models`.
 - Retry: run Install again. The source is kept, the virtualenv is rebuilt. A file lock (`.facefusion.lock`) stops two copies installing at once. A working install is never torn down.
 

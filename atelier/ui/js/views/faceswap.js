@@ -1,6 +1,6 @@
 import { api, jobsOf, state, subscribe } from "../store.js";
 import { button, fmt, icon, kindLabel, makeRow, missingModel, modelName, openMenu, queueLine, stopButton, switchRow, timeLeft, waitingIndex } from "../kit.js";
-import { duration, h, hasGallery, isVideo, lightbox, mediaUrl, pct, pickedFrom, pickFromGallery, refuseFile, toast } from "../ui.js";
+import { duration, h, hasGallery, isVideo, lightbox, mediaUrl, pct, pickedFrom, pickFromGallery, refuseFile, toast, wholeUrl } from "../ui.js";
 import { openQueue } from "./queue.js";
 import { ago, generate, modelPicker, restore, studio } from "./studio.js";
 
@@ -73,14 +73,14 @@ function pickCard({ label, key, accept, empty }) {
   input.onchange = () => take(input.files[0]);
   const thumb = h("button", { type: "button", class: "fs-thumb", "data-k": `${key}-pick`, "aria-label": `${form[key] ? "Change" : "Choose"} the ${label.toLowerCase()}`, onclick: choose });
   const name = h("span", { class: "fs-name" });
-  // the meta line in no-break parts: "Photo · 768×571", never "Photo · / 768×571"; pixels on both cards (R4 #82)
+  const meta = h("small", { class: "fs-meta" }); // "Photo · 768×571" on both cards (R4 #82), the card's full width: beside Change it was cut off
   const show = (url, video, text, kind) => {
     const pic = video ? h("video", { src: `${url}#t=0.1`, muted: true, playsinline: true, preload: "metadata" }) : h("img", { src: url, alt: "" });
     thumb.replaceChildren(pic);
-    const px = h("span", { class: "nw" });
-    name.replaceChildren(text, kind ? h("small", {}, h("span", { class: "nw" }, kind), px) : "");
+    name.replaceChildren(text);
+    meta.textContent = kind || "";
     name.title = text; // a long file name is cut short beside Change
-    const put = (w, hh) => { if (w) px.textContent = ` · ${w}×${hh}`; };
+    const put = (w, hh) => { if (w && kind) meta.textContent = `${kind} · ${w}×${hh}`; };
     if (video) pic.addEventListener("loadedmetadata", () => put(pic.videoWidth, pic.videoHeight), { once: true });
     else if (pic.complete && pic.naturalWidth) put(pic.naturalWidth, pic.naturalHeight);
     else pic.addEventListener("load", () => put(pic.naturalWidth, pic.naturalHeight), { once: true });
@@ -107,7 +107,7 @@ function pickCard({ label, key, accept, empty }) {
     onclick: () => (fromGallery ? openMenu(change, [{ label: "Choose a file…", run: choose }, { label: "Pick from Gallery…", run: fromGallery }]) : choose()) }, "Change");
   const card = h("div", { class: "fs-card", "data-card": key },
     h("div", { class: "fs-label" }, label), input, thumb,
-    h("div", { class: "fs-foot" }, name, gallery, change),
+    h("div", { class: "fs-foot" }, name, gallery, change), n && meta,
     said && h("div", { class: `fs-chk ${said[0]}`, role: "status" }, h("i", { "aria-hidden": "true" }), said[1]));
   if (said?.[0] === "err") card.classList.add("bad");
   card.ondragover = (e) => (e.preventDefault(), card.classList.add("over"));
@@ -270,7 +270,7 @@ function dims(path) {
   const done = (w, hh) => { if (w) { sizes.set(path, `${w}×${hh}`); el.textContent = sizes.get(path); } };
   if (!sizes.has(path)) {
     if (isVideo(path)) { const v = h("video", { preload: "metadata", muted: true }); v.onloadedmetadata = () => done(v.videoWidth, v.videoHeight); v.src = mediaUrl(path); }
-    else { const im = new Image(); im.onload = () => done(im.naturalWidth, im.naturalHeight); im.src = mediaUrl(path); }
+    else { const im = new Image(); im.onload = () => done(im.naturalWidth, im.naturalHeight); im.src = wholeUrl(mediaUrl(path)); }
   }
   return el;
 }
@@ -300,7 +300,7 @@ function actions(job, index, a) {
   if (isVideo(job.outputs[index] || "")) return { buttons: [a.swap], more: [large, "-", a.fav, finder, "-", reuse] };
   const [extend, pop] = a.extend();
   return { buttons: [a.animate, a.edit], after: [pop], // the shared order (R4 #8): Open large, hand-offs, Favourite · Show in Finder
-    more: [large, "-", a.swap, a.up2, a.up4, a.bg, { label: "Extend…", icon: "extend", run: () => extend.openFrom(document.querySelector(".canvas .result-bar [aria-haspopup=menu]")) }, "-",
+    more: [large, "-", { label: "Edit area…", icon: "area", run: () => a.area().openFrom(document.querySelector(".canvas .result-bar [aria-haspopup=menu]")) }, a.swap, a.up2, a.up4, a.bg, { label: "Extend…", icon: "extend", run: () => extend.openFrom(document.querySelector(".canvas .result-bar [aria-haspopup=menu]")) }, "-",
       a.fav, { label: "Copy", icon: "copy", kbd: "⌘C", run: () => copyImage(job, index) }, finder, reuse] };
 }
 

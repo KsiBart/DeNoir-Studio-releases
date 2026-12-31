@@ -11,6 +11,8 @@ _refs (set by avatars.py only, never by a client: absolute paths of an avatar's 
 the same edit pipeline with those pictures as images 1..n at width x height; _index offsets the output file numbers.
 extend ({"shape": "16:9" | ... | "margin"}, with image an upload) outpaints that picture to the shape with the same
 edit pipeline and a mask (engines/outpaint.py); the prompt, optional, says what the new area shows.
+area ({"mask": an upload}, with image an upload) changes only the part of that picture the mask marks (engines/area.py),
+at the picture's own size; without a prompt what is there is removed. Every other pixel stays the original's.
 loras ([{"name", "scale"}], up to 3 files of the LoRA folder, atelier/loras.py; checked by jobs.submit) are handed to
 mflux as lora_paths / lora_scales when the model loads, in every mode (text to image, image to image, edit, extend).
 mflux bakes them into the transformer's weights (bake_lora, its default): a step costs what it costs without them and
@@ -29,6 +31,7 @@ Memory (2026-12-05, M5 Ultra, bf16): ~31 GB of weights through the steps, 42.7 G
 import io
 import random
 import subprocess
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -44,7 +47,7 @@ from mflux.models.qwen21.variants.txt2img.qwen_image_21 import QwenImage21
 from mflux.utils.exif_orientation import open_oriented
 
 from .. import config, crashlog, loras
-from . import GRID, PREVIEWS, control, image_models, outpaint, output_path, read_ahead, stream
+from . import GRID, PREVIEWS, area, control, image_models, opaque, outpaint, output_path, read_ahead, stream
 from ..models import BY_ID, unsupported
 from .memory import GB, cap_mlx, low_plan, release_mlx
 
@@ -96,6 +99,28 @@ class _Progress:
         self.prev = latents
         done = (time_steps.n + 1) / max(1, time_steps.total)
         self.report((self.index + done) / self.count, f"{self.label} · step {time_steps.n + 1}/{time_steps.total}")
+
+
+class _Pin:
+    """Holds everything outside the marked area to the original while FLUX.2 klein paints, as Qwen's edit pipeline does
+    for its mask_image: after each step the tiles outside go back to the original, noised to where the step ended.
+    mflux hands callbacks the latents array itself, so writing into it changes the run."""
+
+    def __init__(self, klein, picture: Path, tiles):
+        self.klein, self.picture = klein, picture
+        self.paint = mx.array(tiles.reshape(1, -1, 1))
+
+    def call_before_loop(self, seed, prompt, latents, config, **_):
+        from mflux.models.flux2.variants.edit.flux2_klein_edit_helpers import _Flux2KleinEditHelpers as helpers
+
+        source, _ = helpers.prepare_reference_image_conditioning(vae=self.klein.vae, tiling_config=self.klein.tiling_config, image_paths=[str(self.picture)], batch_size=1)
+        if source.shape != latents.shape:  # never by broadcasting: it would paint the picture's first tile everywhere
+            raise RuntimeError(f"area: the picture has {source.shape[1]} tiles, the canvas {latents.shape[1]}")
+        self.noise, self.source = mx.array(latents), source
+
+    def call_in_loop(self, t, seed, prompt, latents, config, time_steps):
+        there = self.source + config.scheduler.sigmas[t + 1] * (self.noise - self.source)
+        latents[:] = (self.paint * latents + (1 - self.paint) * there).astype(latents.dtype)
 
 
 LOW_CACHE_GB = 1  # low-memory mode: the cache counts against a small Mac's memory; 1 GB kept the speed (2026-12-06)
@@ -155,7 +180,7 @@ class Engine:
         return self._models[key]
 
     def run(self, job, model, progress):
-        p, edit = job.params, job.params.get("edit_image") or job.params.get("extend") or "_refs" in job.params
+        p, edit = job.params, job.params.get("edit_image") or job.params.get("extend") or job.params.get("area") or "_refs" in job.params
         if lack := unsupported(model, "image", p):  # the server refuses these first; avatars.py and old jobs land here
             raise ValueError(lack)
         mp = 0 if edit else _snap(p.get("width", 1024)) * _snap(p.get("height", 1024)) / 1e6  # as engines.output_megapixels
@@ -164,6 +189,8 @@ class Engine:
             job.params["low_memory"] = True  # the gallery and the time estimate tell these runs apart
         previous = mx.set_cache_limit((LOW_CACHE_GB if self._plan else CACHE_GB) * GB)
         try:
+            if p.get("area"):
+                return self._area(job, model, progress)
             if edit:
                 return self._edit(job, model, progress)
             return self._generate(job, model, progress)
@@ -300,6 +327,74 @@ class Engine:
         if not src:
             job.params["seed"] = seed
         return outputs
+
+    def _area(self, job, model, progress):
+        """Change what the mask marks in an uploaded picture; the rest stays, pixel for pixel, at its own size.
+        Separate areas are painted one after the other, each on the picture with the ones before it done."""
+        p = job.params
+        src = opaque(_readable(config.UPLOADS / p["image"]))  # a cut-out: on white, as everywhere
+        if isinstance(src, Path):
+            with open_oriented(src) as im:
+                src = im.convert("RGB")
+        with Image.open(config.UPLOADS / p["area"]["mask"]) as im:
+            parts = area.split(im, src.size)
+        job.params["width"], job.params["height"] = src.size
+        progress(0, "Loading model")
+        pipeline = self._model(model.id, progress, edit=True, adapters=_adapters(p))
+        count = max(1, min(8, int(p.get("count", 1))))
+        seed = int(p.get("seed") if p.get("seed") not in (None, "", -1) else random.randrange(2**31))
+        outputs, same, runs = [], 0, count * len(parts)
+        for i in range(count):
+            picture = src
+            for n, part in enumerate(parts):
+                at = i * len(parts) + n
+                label = f"Image {i + 1}/{count}" if count > 1 else f"Area {n + 1}/{len(parts)}" if len(parts) > 1 else "Removing" if p["area"].get("remove") or not p.get("prompt") else "Painting the area"
+                picture, done = self._paint(pipeline, model, p, picture, area.plan(picture, part), seed + i, lambda: _Progress(progress, at, runs, job, label, live=False))
+                same += not done
+            out = output_path(job, "png", i)
+            picture.save(out)
+            outputs.append(out)
+            job.outputs.append(str(out.relative_to(config.OUTPUTS)))
+            progress((i + 1) / count, f"Image {i + 1} of {count} ready")
+        if same == runs:
+            job.params["area_note"] = "The area looks almost the same. Say more exactly what it should show, or mark a little more around it."
+        job.params["seed"] = seed
+        return outputs
+
+    def _paint(self, pipeline, model, p, picture, work, seed: int, watch):
+        """One marked area (area.Plan) of `picture` painted: (the picture with it, whether anything changed). A model may
+        make its change elsewhere or not at all: then it tries once more, shown where the area is."""
+        qwen = image_models.pipe(model.id).qwen
+        with tempfile.TemporaryDirectory() as tmp:  # klein reads its references from files
+            whole, pointed = Path(tmp) / "picture.png", Path(tmp) / "area.png"
+            work.picture.save(whole)
+            area.pointed(work).save(pointed)
+            pin = None if qwen else _Pin(pipeline, whole, area.tiles(work.mask))
+            for again in (False, True):
+                held = [c for c in (pin, watch()) if c]
+                for c in held:
+                    pipeline.callbacks.register(c)
+                try:
+                    result = pipeline.generate_image(
+                        seed=seed + 1000 * again,
+                        prompt=area.instruction(p.get("prompt", ""), p["area"].get("remove"), point=again),
+                        num_inference_steps=int(p.get("steps", model.defaults["steps"])),
+                        guidance=model.defaults["guidance"],
+                        width=work.size[0],
+                        height=work.size[1],
+                        image_paths=[str(whole), str(pointed)] if again else [str(whole)],
+                        **(dict(output_resolution=EDIT_RESOLUTION, mask_image=work.mask) if qwen else {}),
+                    )
+                finally:
+                    for c in held:
+                        pipeline.callbacks.in_loop.remove(c)
+                    if pin:
+                        pipeline.callbacks.before_loop.remove(pin)
+                painted = result.image.convert("RGB")
+                if done := area.changed(work, painted):
+                    break
+                crashlog.log.info("area: try %d changed nothing", again + 1)
+        return area.composite(picture, painted, work), done
 
     def unload(self):
         self._models.clear()

@@ -28,7 +28,7 @@ from . import config
 class Model:
     id: str
     name: str
-    kind: str  # "image" | "video" | "faceswap" | "upscale" | "remove_background" | "control" (an add-on of an image model: no jobs of its own)
+    kind: str  # "image" | "video" | "faceswap" | "upscale" | "remove_background" | "control" (an add-on of an image model) | "select" (Edit area's Object tool): these two run no jobs of their own
     engine: str  # key in engines.ENGINES
     description: str
     repo: str | None = None  # Hugging Face repo; None for engines that install themselves (FaceFusion)
@@ -52,7 +52,8 @@ class Model:
     drive_gb: dict = field(default_factory=dict)
     clip_seconds: float = 0  # video: the longest single clip; a longer video is joined clips (long_video.py). 0 = no limit
     # image models: what a job may ask of this model beyond a prompt (the UI and the server read it, the engine trusts
-    # it): "edit" (edit_image), "extend", "avatars", "image_to_image" (image + strength), "negative_prompt", "guidance",
+    # it): "edit" (edit_image), "area" (a marked area), "area_remove" (removes what is
+    # marked without being told what it is; the others need its name in the prompt), "extend", "avatars", "image_to_image" (image + strength), "negative_prompt", "guidance",
     # "lora" (params.loras: files from the LoRA folder, atelier/loras.py), "control" (control + control_image: follow a
     # photo's pose or depth; needs CONTROL_MODEL installed too)
     features: tuple[str, ...] = ()
@@ -62,7 +63,7 @@ class Model:
 
 
 QWEN_LORA_PEAK_GB = 40  # 2026-12-20, Turbo, bf16, 1024²: 39.1-40.0 GB with a LoRA (37.5 without), well inside peak_gb 48
-QWEN_FEATURES = ("edit", "extend", "avatars", "image_to_image", "negative_prompt", "guidance", "lora")
+QWEN_FEATURES = ("edit", "area", "area_remove", "extend", "avatars", "image_to_image", "negative_prompt", "guidance", "lora")
 
 CATALOG: list[Model] = [
     Model(
@@ -108,7 +109,7 @@ CATALOG: list[Model] = [
         name="LTX-2.5",
         kind="video",
         engine="ltx_video",
-        description="Short realistic video with sound, from text or a start image.",
+        description="Short realistic video with sound, from text, a start photo, or a start and an end photo.",
         repo="Lightricks/LTX-2.5-Diffusers",
         size_gb=62,
         peak_gb=72,
@@ -160,6 +161,17 @@ CATALOG: list[Model] = [
         license_url="https://huggingface.co/ZhengPeng7/BiRefNet",
     ),
     Model(
+        id="sam2.1-tiny",
+        name="SAM 2.1 tiny",
+        kind="select",
+        engine="select_object",
+        description="Edit area: click a thing to mark all of it. Runs beside other jobs. Apache 2.0.",
+        repo="facebook/sam2.1-hiera-tiny",
+        size_gb=0.16,
+        ignore=("*.pt", "*.yaml", "video_preprocessor_config.json", "README.md", ".gitattributes"),
+        license_url="https://huggingface.co/facebook/sam2.1-hiera-tiny",
+    ),
+    Model(
         id="facefusion",
         name="FaceFusion 3.9",
         kind="faceswap",
@@ -186,8 +198,8 @@ CATALOG: list[Model] = [
         # (16 GB usable) runs q8 and a 16 GB Mac (10.7 GB usable) does not fit
         low_plans=(("q8", 16, 1.2), ("q4", 15, 1.2)),
         seconds={"full": 3, "q8": 3, "q4": 3},  # warm, 4 steps at 1024²; the first load adds ~5 s from a warm file cache
-        # edit: mflux's Flux2KleinEdit on the same files (no mask, so no extend; avatars stay Qwen's, docs/AVATARS.md)
-        features=("edit", "image_to_image", "lora"),
+        # edit: mflux's Flux2KleinEdit on the same files (no mask argument, so no extend; a marked area is held in place by engines/mlx_image.py _Pin; avatars stay Qwen's, docs/AVATARS.md)
+        features=("edit", "area", "image_to_image", "lora"),
         # the root flux-2-klein-4b.safetensors is the same transformer in one file (ComfyUI's): 7.8 GB we never read
         ignore=("flux-2-klein-4b.safetensors", "*.jpg", "README.md", ".gitattributes"),
         defaults={"steps": 4, "guidance": 1.0, "width": 1024, "height": 1024},
@@ -258,11 +270,12 @@ CATALOG: list[Model] = [
 
 BY_ID = {m.id: m for m in CATALOG}
 CONTROL_MODEL = BY_ID["z-image-turbo-control"]
+SELECT_MODEL = BY_ID["sam2.1-tiny"]
 CONTROL_VERSION = "Union-2.1-2601-8steps"  # the one weight file of CONTROL_MODEL.repo that is used
 CONTROLS = ("pose", "depth")  # what params.control may be
 PART_FILES = ("config.json", "preprocessor_config.json", "model.safetensors")
 
-_ASKS = {"avatars": "draw avatars", "edit": "edit photos", "extend": "extend pictures", "image_to_image": "start from a photo", "lora": "use LoRAs", "control": "follow a pose or depth"}
+_ASKS = {"avatars": "draw avatars", "edit": "edit photos", "area": "edit a marked area", "extend": "extend pictures", "image_to_image": "start from a photo", "lora": "use LoRAs", "control": "follow a pose or depth"}
 
 
 def unsupported(model: Model, kind: str, params: dict) -> str | None:
@@ -275,6 +288,8 @@ def unsupported(model: Model, kind: str, params: dict) -> str | None:
         need = "avatars"
     elif p.get("extend") is not None:
         need = "extend"
+    elif p.get("area") is not None:
+        need = "area"
     elif p.get("edit_image"):
         need = "edit"
     elif p.get("image"):

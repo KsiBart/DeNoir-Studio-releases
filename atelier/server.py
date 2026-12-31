@@ -26,11 +26,16 @@ REST
                                      params.extend {"shape": "16:9"|"9:16"|"4:3"|"3:4"|"1:1"|"21:9"|"margin"}; prompt
                                      optional (what the new area shows). The original keeps its pixels and size; up to 3 checked
                                      tries, params.extend_note when none passed (the best one is kept).
+                                     Edit area: an image job with params.image and params.area {"mask": an upload, white
+                                     where it may change, "remove"?: true}: the prompt says what to change there; with
+                                     remove, or no prompt, what is there goes (the prompt then names it: needed by a
+                                     model without "area_remove"). Every other pixel stays; params.area_note when the area looks the same.
                                      Control (Z-Image Turbo): params.control "pose" | "depth" + control_image (an
                                      upload) + control_strength (0.1-1, default 0.8): the picture follows that
                                      photo's pose or depth. Needs the model "z-image-turbo-control" installed.
                                      Video with params.image: prompt optional (empty: the photo moves naturally;
-                                     Camera / Motion chip words alone are the prompt). Video length: params.frames
+                                     Camera / Motion chip words alone are the prompt); params.end_image: the
+                                     picture a one-clip video ends on. Video length: params.frames
                                      (seconds × fps + 1, up to 90 s) and params.fps (8-60). Longer than the model's
                                      single_clip_seconds (GET /api/models): one job of joined clips of up to its
                                      clip_seconds (long_video.py), stage
@@ -59,6 +64,9 @@ REST
   PUT    /api/uploads/{name}         raw file body -> {"name": stored name}
   GET    /api/uploads/{name}/faces   Face Swap's face check: {checked, video, faces, box, sampled} (FaceFusion's detector;
                                      {"checked": false} without FaceFusion). This Mac only
+  POST   /api/uploads/{name}/select  {"x", "y"} (0 to 1: a click) -> {"mask": upload}: the thing there, for params.area;
+                                     {"background": true}: all but the picture's subject (the background remover's model)
+                                     (Edit area's Object tool; 409 without its model). This Mac only
   GET    /api/loras                  the LoRA library (atelier/loras.py): {max, scale: [lo, hi], folder, loras: [{name,
                                      label, size, base, fits, triggers, error?}]}: the .safetensors files in <data>/loras;
                                      fits = the image model ids a file runs on (read from the file), null when it does not
@@ -145,7 +153,7 @@ from fastapi.staticfiles import StaticFiles
 from huggingface_hub import login, logout, whoami
 
 from . import avatars, config, crashlog, engines, long_video, loras, models, monitor, network, posters, prompt_helper, safety, updates
-from .engines import facefusion, outpaint
+from .engines import area, facefusion, outpaint
 from .jobs import Queue
 
 UI = Path(__file__).parent / "ui"
@@ -458,7 +466,9 @@ def _create_job(body: dict) -> dict:
                 avatars.start_model(params)
             except RuntimeError as e:
                 raise HTTPException(409, str(e))
-    for key in ("image", "edit_image", "control_image", "source", "target"):  # uploaded files must exist in the uploads folder
+    if params.get("area") is not None:
+        _check_area(body.get("kind"), params)
+    for key in ("image", "end_image", "edit_image", "control_image", "source", "target"):  # uploaded files must exist in the uploads folder
         if params.get(key) and not isinstance(params[key], str):
             raise HTTPException(400, f"{key}: an upload name")
         if params.get(key):
@@ -471,7 +481,7 @@ def _create_job(body: dict) -> dict:
         _check_rest(body.get("kind"), params)
     if params.get("extend") is not None:
         _check_extend(body.get("kind"), params)
-    elif body.get("kind") in ("image", "video") and not str(params.get("prompt", "")).strip() and not (body.get("kind") == "video" and params.get("image")):
+    elif params.get("area") is None and body.get("kind") in ("image", "video") and not str(params.get("prompt", "")).strip() and not (body.get("kind") == "video" and params.get("image")):
         raise HTTPException(400, "prompt is required" + (" (or a start image: params.image)" if body.get("kind") == "video" else ""))
     if body.get("kind") == "video" and (params.get("frames") is not None or params.get("fps") is not None):
         frames, fps = params.get("frames", 121), params.get("fps", 24)
@@ -494,8 +504,13 @@ def _create_job(body: dict) -> dict:
         params[STRENGTH_MARK] = True
     if params.get("shape") not in (None, "original"):
         raise HTTPException(400, 'shape: "original" or none')
-    start = params.get("image") or params.get("control_image")
-    if body.get("kind") in ("image", "video") and start and not params.get("extend") and model.engine in engines.GRID \
+    if params.get("end_image"):
+        if model.kind != "video" or body.get("kind") != "video" or params.get("rest_of"):
+            raise HTTPException(400, "end_image is for a new video")
+        if long_video.is_long(model, params):
+            raise HTTPException(400, "A video that ends on a photo is one clip: make it shorter")
+    start = params.get("image") or params.get("end_image") or params.get("control_image")
+    if body.get("kind") in ("image", "video") and start and not params.get("extend") and not params.get("area") and model.engine in engines.GRID \
             and params.get("width") is None and params.get("height") is None:
         params["shape"] = "original"  # no size sent: the start image's own, not the model's default squeezed onto it
     if params.get("shape") == "original":  # follow the start image's aspect ratio at the model's usual pixel count
@@ -535,6 +550,26 @@ def _check_rest(kind, params: dict) -> None:
     first, kept, seed = src.params.get("seed"), src.params["kept_clips"], params.get("seed")
     if first is not None and seed not in (None, "", -1) and first <= seed < first + kept:
         params["seed"] = int(first + kept)  # the one its next clip would have had: the same every time
+
+
+def _check_area(kind, params: dict) -> None:
+    """params.area {"mask": an upload}: the mask is read here, so an empty one is refused before a model loads."""
+    if kind != "image" or not params.get("image") or any(params.get(k) for k in ("edit_image", "extend", "control", "avatar", "avatars")):
+        raise HTTPException(400, "area is for image jobs with params.image, without edit_image, extend, control or avatars")
+    spec = params["area"]
+    if not isinstance(spec, dict) or not {"mask"} <= set(spec) <= {"mask", "remove"} or not isinstance(spec["mask"], str) or not isinstance(spec.get("remove", False), bool):
+        raise HTTPException(400, 'area: {"mask": the name of an uploaded picture, white where it may change, "remove": true or false}')
+    path = _existing_upload(spec["mask"], "area")
+    _check_picture("area", path)
+    from PIL import Image
+
+    try:
+        with Image.open(path) as im:
+            empty = area.marked(im, im.size).getbbox() is None
+    except Exception:  # a damaged file, or a size Pillow refuses
+        raise HTTPException(400, "area: not a picture this app can read") from None
+    if empty:
+        raise HTTPException(400, "Mark an area first")
 
 
 def _check_extend(kind, params: dict) -> None:
@@ -820,6 +855,48 @@ async def upload_faces(name: str):
         _FACES[name] = {"checked": True, "video": video, "faces": int(e.get("faces") or 0), "box": None if video else e.get("box"),
                         "sampled": e.get("sampled") if video else None}
     return _FACES[name]
+
+
+@app.post("/api/uploads/{name}/select")
+async def select_object(name: str, body: dict = Depends(_json)):
+    """Edit area's Object tool: the thing at a click ({"x", "y"}: shares of the width and height) as a mask: an upload the
+    picture's size, white and see-through where it is not. "wider": 1 or 2 marks the larger thing it belongs to (the seat, then the armchair).
+    {"background": true}: everything but the picture's subject."""
+    path = _upload(name)
+    if not path.is_file():
+        raise HTTPException(404, "upload not found")
+    behind, at = body.get("background") is True, [body.get("x"), body.get("y")]
+    if not behind and not all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 for v in at):
+        raise HTTPException(400, "x and y: a place in the picture, from 0 to 1")
+    wider = body.get("wider", 0)
+    if isinstance(wider, bool) or wider not in (0, 1, 2):
+        raise HTTPException(400, "wider: 0, 1 or 2")
+    model = next(m for m in models.CATALOG if m.kind == "remove_background") if behind else models.SELECT_MODEL
+    if not models.is_installed(model):
+        raise HTTPException(409, f"{model.name} is not installed. Install it from the Models screen.")
+
+    from PIL import Image
+
+    def readable():
+        with Image.open(path) as im:
+            im.load()
+
+    try:  # apart from the engine's own reading, whose errors may be the model's files
+        await asyncio.to_thread(readable)
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):  # cut short, or no picture at all
+        raise HTTPException(400, "image: not a picture this app can read")
+
+    def find():
+        engine = engines.tool(model.engine)
+        mask = engines.on_own_thread(model.engine, engine.background, model, path) if behind else engines.on_own_thread(model.engine, engine.find, model, path, *at, int(wider))
+        out = config.UPLOADS / f"{uuid.uuid4().hex}.png"
+        Image.merge("LA", (Image.new("L", mask.size, 255), mask)).save(out)
+        return out.name
+
+    try:
+        return {"mask": await asyncio.to_thread(find)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 def _heic_to_png(path: Path) -> str:

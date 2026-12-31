@@ -104,7 +104,9 @@ def _install(progress) -> None:
     steps = [
         [uv, "venv", "--python", "3.13", str(DIR / ".venv")],
         [uv, "pip", "install", "--python", str(PYTHON), "-r", str(DIR / "requirements.txt")],
-        [str(PYTHON), "facefusion.py", "force-download", "--download-scope", "lite"],
+        # what a swap with the model picked in Settings needs, not `force-download`: that is every model FaceFusion has
+        [str(PYTHON), str(Path(__file__).with_name("facefusion_models.py")), "headless-run",
+         "--processors", "face_swapper", "face_enhancer", "--face-swapper-model", config.settings()["face_swap_model"]],
     ]
     if not (DIR / STATE).exists():
         _download_source()

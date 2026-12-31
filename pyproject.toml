@@ -1,6 +1,6 @@
 [project]
 name = "atelier"
-version = "0.9.1"
+version = "0.10.0"
 description = "Local, open-source studio for images, video and face swap on Apple Silicon."
 readme = "README.md"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
@@ -15,7 +15,7 @@ dependencies = [
     "pillow>=11.0",
     "huggingface_hub>=0.30",
     # image engine (MLX, native Apple Silicon)
-    "mflux==0.24.0",
+    "mflux==0.25.0",
     # video engine (PyTorch + Metal)
     "torch>=2.9",
     "torchvision",  # LTX-2.5's Gemma processor needs it

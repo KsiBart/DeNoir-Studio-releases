@@ -156,8 +156,8 @@ async def generate_image(
     neither: one alone is refused (the other side would be a guess).
     model: "qwen-image-2.1" (best), "qwen-image-2.1-turbo" (fast, 8 steps), "flux2-klein-4b" (small and quick, 4 steps),
     "z-image-turbo" (photoreal, strong text, 8 steps) or "z-image" (the full Z-Image, 28 steps, ~45 s); see list_models.
-    The two Qwen models do everything below; beyond text to image, flux2-klein-4b: edit and image_to_image and lora
-    (edit_path, image_path + strength, loras); z-image-turbo: image_to_image and lora and control
+    The two Qwen models do everything below; beyond text to image, flux2-klein-4b: edit and area and image_to_image and lora
+    (edit_path, image_path + strength, loras; a marked area only in the app and the HTTP API); z-image-turbo: image_to_image and lora and control
     (image_path + strength, loras, pose_path or depth_path);
     z-image: image_to_image and negative_prompt and guidance and lora. What a model lacks is refused with
     "<model> can't edit photos / draw avatars". A model the Mac has too little memory for is refused with
@@ -230,6 +230,7 @@ async def generate_video(
     negative_prompt: str = "",
     seed: int | None = None,
     image_path: str | None = None,
+    end_image_path: str | None = None,
     avatar: str | None = None,
     avatars: list[str] | None = None,
 ) -> dict:
@@ -240,6 +241,8 @@ async def generate_video(
 
     prompt: required without image_path. With image_path it may be empty: the photo comes to life with natural,
     subtle motion and a steady camera.
+
+    end_image_path: a picture the video ends on (up to 15 s), with image_path as its first one or without.
 
     width/height: 1280x704 (16:9, the default), 704x1280 (9:16) or 960x960 (1:1); give both or neither (one alone is
     refused). With image_path and no width/height the video keeps the start image's shape (a 3:4 photo stays portrait) at about the same pixel count.
@@ -257,6 +260,8 @@ async def generate_video(
         params["image"] = await _upload(image_path)
         if width is None and height is None:
             params["shape"] = "original"
+    if end_image_path := _given(end_image_path):
+        params["end_image"] = await _upload(end_image_path)
     return await _run("video", "ltx-2.5", params, ctx)
 
 

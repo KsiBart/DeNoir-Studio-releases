@@ -13,15 +13,15 @@ const ICON = {
   folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
   tools: svg('<path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="9" r="2"/><circle cx="12" cy="15" r="2"/><circle cx="18" cy="8" r="2"/>'),
 };
-const GROUPS = [["Image", ICONS.image, ["image", "control"]], ["Video", ICONS.video, ["video"]], ["Tools for your results", ICON.tools, ["upscale", "remove_background", "faceswap"]]];
+const GROUPS = [["Image", ICONS.image, ["image", "control"]], ["Video", ICONS.video, ["video"]], ["Tools for your results", ICON.tools, ["upscale", "remove_background", "select", "faceswap"]]];
 // the screens each model makes work
 const USED_BY = { "qwen-image-2.1": "Image, Avatars", "qwen-image-2.1-turbo": "Image", "ltx-2.5": "Video", "z-image": "Image", "seedvr2-7b": "Upscale",
-  birefnet: "Remove background", facefusion: "Face Swap, Avatars" };
+  birefnet: "Remove background, Edit area", "sam2.1-tiny": "Edit area", facefusion: "Face Swap, Avatars" };
 const SCREENS = { image: "Image", video: "Video", faceswap: "Face Swap", avatars: "Avatars", gallery: "Gallery" };
 // first run: the starter set (checked) and what each one is for
 const ESSENTIALS = [["qwen-image-2.1-turbo", "Image · fast drafts, ready first", true], ["birefnet", "Remove background from any result", true],
   ["seedvr2-7b", "Upscale results ×2 or ×4", true], ["facefusion", "Face Swap and avatar likeness", false]];
-const ALSO = { "qwen-image-2.1": "Best quality", "ltx-2.5": "Video with sound" };
+const ALSO = { "qwen-image-2.1": "Best quality", "ltx-2.5": "Video with sound" }; // the others say their own description
 const PICTURES = [["qwen-image-2.1", "Image"], ["birefnet", "Remove background"], ["seedvr2-7b", "Upscale ×4"], ["ltx-2.5", "Video"]];
 
 // a model without its picture yet (FLUX.2 klein 4B, Z-Image Turbo) shows the empty tile, not a broken-image icon
@@ -36,7 +36,7 @@ const active = (id) => [...state.jobs.values()].filter((j) => (j.state === "queu
   .sort((a, b) => (a.state === "running" ? 0 : waitingIndex(a)) - (b.state === "running" ? 0 : waitingIndex(b))); // running, then Waiting #1, #2…
 // "used 2 h ago", "used today", "used yesterday", "used 3 Dec", "never used"
 function usedText(id) {
-  const t = Math.max(0, ...[...state.jobs.values()].filter((j) => usesModel(j, id)).map((j) => j.finished || j.started || j.created));
+  const t = Math.max(Number(localStorage.getItem(`used-${id}`)) || 0, ...[...state.jobs.values()].filter((j) => usesModel(j, id)).map((j) => j.finished || j.started || j.created));
   if (!t) return "never used";
   const s = Date.now() / 1000 - t, d = new Date(t * 1000), days = Math.round((new Date(new Date().toDateString()) - new Date(d.toDateString())) / 864e5);
   if (s < 60) return "used just now";
@@ -72,7 +72,7 @@ const ready = new Map(); // model id -> when it landed while the app was open: "
 const starterIds = new Set(); // picked in the first-run starter: "Ready · you came from the essentials"
 const READY_FOR = 600;
 const MAKE = { image: ["make images", "image"], video: ["make videos", "video"], faceswap: ["swap faces", "faceswap"],
-  upscale: ["upscale results", "image"], remove_background: ["remove backgrounds", "image"], control: ["follow a photo's pose or depth with Z-Image Turbo", "image"] };
+  upscale: ["upscale results", "image"], remove_background: ["remove backgrounds", "image"], select: ["mark things with a click in Edit area", "image"], control: ["follow a photo's pose or depth with Z-Image Turbo", "image"] };
 const SCREEN_NAME = { image: "Image", video: "Video", faceswap: "Face Swap" };
 const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>';
 const going = () => state.models.filter((m) => m.status.state === "downloading");
@@ -319,10 +319,10 @@ export function modelsView() {
     const label = go.lastChild;
     const note = h("span", { class: "mdl-muted" });
     const sum = () => {
-      const n = pick.filter(([id]) => checked.has(id)).length, t = total();
+      const n = pick.filter(([id]) => checked.has(id)).length, t = total(), short = disk && t > disk.free ? t - disk.free : 0;
       label.textContent = n ? `Install ${n} ${n === 1 ? "model" : "models"} · ${gbs(t)} GB` : "Pick a model to install";
-      go.disabled = !n;
-      note.textContent = n ? [minutes(t, typicalBps()).replace(/^a/, "A"), disk && `${gbs(Math.max(0, disk.free - t))} GB free after`].filter(Boolean).join(" · ") : "";
+      go.disabled = !n || short > 0; // the server would refuse the one that no longer fits, after the others took the space
+      note.textContent = n ? [minutes(t, typicalBps()).replace(/^a/, "A"), disk && (short ? `needs ${gbs(short)} GB more free space` : `${gbs(disk.free - t)} GB free after`)].filter(Boolean).join(" · ") : "";
     };
     const opts = pick.map(([id, meta]) => {
       const m = byId[id];
@@ -337,7 +337,7 @@ export function modelsView() {
     sum();
     const ram = state.system?.ram_total;
     const mac = [ram && `${Math.round(ram / 2 ** 30)} GB memory`, disk && `${gbs(disk.free)} GB free`].filter(Boolean).join(", ");
-    const also = state.models.filter((m) => ALSO[m.id]);
+    const also = state.models.filter((m) => ["image", "video"].includes(m.kind) && !pick.some(([id]) => id === m.id));
     return [
       h("section", { class: "mdl-start", "aria-labelledby": "mdl-start-title" },
         h("div", { class: "mdl-start-text" },
@@ -348,7 +348,7 @@ export function modelsView() {
         h("div", { class: "mdl-pics", "aria-hidden": "true" }, PICTURES.map(([id, cap]) => h("figure", {}, thumb(id, ""), h("figcaption", {}, cap))))),
       also.length > 0 && h("h2", { class: "mdl-lbl" }, "Also available"),
       also.length > 0 && h("div", { class: "mdl-also" }, also.map((m) => h("div", { class: "mdl-also-card" }, thumb(m.id),
-        h("div", { class: "mdl-main" }, h("h3", {}, m.name), h("p", {}, ALSO[m.id])),
+        h("div", { class: "mdl-main" }, h("h3", {}, m.name), h("p", {}, ALSO[m.id] || m.description)),
         button("secondary", `Install · ${gbs(m.size_gb * 1e9)} GB`, { disabled: !!tooBig(m), title: tooBig(m) || null, onClick: () => api.install(m.id).catch((e) => toast(e.message, true)) })))),
     ];
   }
@@ -432,13 +432,15 @@ export function modelsView() {
     if (w === "models" || w === "updates" || w === "system" || w === "jobs") render(); // system, jobs: In memory and "used 2 h ago"
     if (w === "updates") renderCheck();
   });
-  const tick = setInterval(() => { renderCheck(); if (state.models.some((m) => m.status.state === "downloading")) refreshDisk(); }, 15000);
+  const tick = setInterval(() => { renderCheck(); if (firstRun() || state.models.some((m) => m.status.state === "downloading")) refreshDisk(); }, 15000);
+  const back = () => { if (firstRun()) refreshDisk(); }; // room made in Finder meanwhile: the install button must know
+  window.addEventListener("focus", back);
   render();
   renderCheck();
   refreshDisk();
   const root = h("div", { class: "page mdl-page" },
     h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Models"), sub), h("div", { class: "mdl-head-acts" }, checkNote, checkBtn)),
     body);
-  root.cleanup = () => { off(); clearInterval(tick); };
+  root.cleanup = () => { off(); clearInterval(tick); window.removeEventListener("focus", back); };
   return root;
 }

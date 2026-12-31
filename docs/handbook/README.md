@@ -117,7 +117,7 @@ The screens were not opened in a browser or in the native window, and no model w
 | `scripts/release.sh patch` | the dry run publishes nothing, but fetches tags and runs the whole suite, GPU test included |
 | `scripts/release.sh ... --publish`, `scripts/publish_snapshot.sh` | publish |
 | `scripts/build_app.sh`, `scripts/build_dmg.sh` | write bundles to `dist/`; the DMG build may fetch a build tool with `uvx`, sign, and send the DMG to Apple for notarization |
-| `scripts/apply_brand.sh`, `scripts/build_icons.sh`, `scripts/build_marketing.sh` | rewrite tracked pictures; the marketing script is broken ([why](./configuration-brand-and-feature-switches.md#gotchas)) |
+| `scripts/apply_brand.sh`, `scripts/build_icons.sh`, `scripts/build_marketing.sh` | rewrite tracked pictures |
 | `scripts/engine_probe.py`, `scripts/upscale_check.py`, `scripts/fit_preview.py`, `scripts/mlx_video_*` | load real models on the GPU |
 
 ## Pages
@@ -156,7 +156,7 @@ The pages list exact stale statements under Related; the longest list is in [ori
 | `NOTICE.md`, `LICENSE.md` | licences | none found |
 | `docs/ARCHITECTURE.md` | what each file does | "one job at a time"; old settings path; incomplete Settings table; "Use enhanced" button |
 | `docs/API.md` | parameter meaning, MCP tools | old `server.json` path; missing routes; `/api/info` shape; the NaN rule |
-| `docs/STATUS.md` | hard-won lessons, measured times | header date, test count, folders, "installed app is a launcher", `build_marketing.sh`, roadmap |
+| `docs/STATUS.md` | hard-won lessons, measured times | header date, test count, folders, "installed app is a launcher", roadmap |
 | `docs/BACKLOG.md` | requests and why some were declined | rows 2, 7 and 15 are merged |
 | `docs/AVATARS.md` | likeness research and measurements | early design sections; see [avatars](./avatars-and-face-swap.md#related) |
 | `docs/LONG_VIDEO.md`, `docs/long-video/` | evidence for continuity choices | level-match limit; what a 128 GB Mac does |

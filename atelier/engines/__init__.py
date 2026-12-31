@@ -22,6 +22,7 @@ ENGINES = {
     "facefusion": "atelier.engines.facefusion",
     "mlx_upscale": "atelier.engines.mlx_upscale",
     "birefnet": "atelier.engines.birefnet",
+    "select_object": "atelier.engines.select_object",
 }
 
 Progress = Callable[..., None]  # progress(fraction_0_to_1, stage_text=""); raises jobs.Cancelled when cancelled
@@ -76,10 +77,10 @@ def clip_seconds(work) -> float:
 
 def output_megapixels(work, least: bool = False) -> float:
     """The output size in megapixels of an upscale or a text-to-image job, which their memory need grows with
-    (memory.need); 0 for other jobs (an edit or extend works at ~1 MP). least: an upscale's output at ×2 at most
+    (memory.need); 0 for other jobs (an edit, area or extend works at ~1 MP). least: an upscale's output at ×2 at most
     (memory.low_plan least_mp), 0 for other jobs."""
     p = work.params
-    if work.kind == "image" and not (p.get("edit_image") or p.get("extend")) and not least:
+    if work.kind == "image" and not (p.get("edit_image") or p.get("extend") or p.get("area")) and not least:
         try:
             return float(p.get("width", 1024)) * float(p.get("height", 1024)) / 1e6
         except (TypeError, ValueError):  # the engine reports a bad size; the memory guard must not fail the job
@@ -121,6 +122,14 @@ def get(name: str, busy: set[str] = frozenset()) -> Engine:
     for other, e in idle.items():  # outside the lock: on_own_thread takes it too
         on_own_thread(other, e.unload)
     return engine
+
+
+def tool(name: str) -> Engine:
+    """A helper engine beside the queue (Edit area's Object tool): loaded on first use, and nothing is unloaded for it."""
+    with _lock:
+        if name not in _loaded:
+            _loaded[name] = importlib.import_module(ENGINES[name]).Engine()
+        return _loaded[name]
 
 
 def unload_idle(keep: str, busy: set[str] = frozenset()) -> bool:

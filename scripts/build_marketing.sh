@@ -1,21 +1,11 @@
 #!/bin/zsh
-# Re-shoot app screenshots from a running dev server (uv run python -m atelier.app --server) and render the banners.
+# Render the banners from marketing/banner.html: docs/screens/banner.jpg (README) and marketing/social.png (GitHub's link
+# picture). They show docs/screens/image.jpg. The README's screens are taken from a server with results fit to publish,
+# never from the owner's running app: tools/mac-capture/show.cjs in the design repository (docs/handbook, configuration page).
 set -e
 cd "$(dirname "$0")/.."
-CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-API=http://127.0.0.1:7860
-shoot() {  # shoot <view> <out name>
-  "$CHROME" --headless=new --hide-scrollbars --force-device-scale-factor=2 --window-size=1440,900 \
-    --virtual-time-budget=4000 --screenshot=marketing/screen-$2.png "$API/#$1" >/dev/null 2>&1
-}
-for v in image video faceswap gallery models settings; do shoot $v $v; done
-# Monitor in both layouts; afterwards the layout goes back to what it was.
-before=$(curl -s $API/api/settings | python3 -c "import sys,json;print(json.load(sys.stdin)['values']['monitor_layout'])")
-for layout in graphs dashboard; do
-  curl -s -X PUT $API/api/settings -H 'Content-Type: application/json' -d "{\"monitor_layout\":\"$layout\"}" >/dev/null
-  shoot monitor monitor-$layout
-done
-curl -s -X PUT $API/api/settings -H 'Content-Type: application/json' -d "{\"monitor_layout\":\"$before\"}" >/dev/null
-scripts/render.sh marketing/banner.html marketing/banner.png 1600 900
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+scripts/render.sh marketing/banner.html "$TMP/banner.png" 1600 900
+sips -s format jpeg -s formatOptions 88 "$TMP/banner.png" --out docs/screens/banner.jpg > /dev/null
 scripts/render.sh marketing/banner.html marketing/social.png 1280 640
-echo "marketing/ updated"
+echo "docs/screens/banner.jpg and marketing/social.png updated"

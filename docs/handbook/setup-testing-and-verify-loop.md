@@ -186,7 +186,7 @@ The suite never runs a real engine and has no browser test.
 
 1. UI change: copy each changed `.js` file to a temporary `.mjs` and run `node --check`. Plain imports of UI modules in Node fail or hang, because they expect a browser; use the [smoke import with stubs](./ui-shell-kit-and-design-system.md#verify) to check the import graph.
 2. Click through in a browser against one of the servers above, including an empty history, both themes, 1024x680 (the window's `min_size`) and 1440x920 (default).
-3. Check typing, buttons, thumbnails, video tiles and dialogs in the native window (`uv run atelier`): it is WebKit, and some faults appear only there. Automate only a browser on a test server, since typing into the window can land in someone's prompt box.
+3. Check typing, buttons, thumbnails, video tiles and dialogs in the native window (`uv run atelier`): it is WebKit, and some faults appear only there. Automate only a browser on a test server, since typing into the window can land in someone's prompt box. `scripts/webkit_probe.py` does that in WebKit: JavaScript steps, pictures and a trackpad pinch, in a window of its own.
 4. Engine change: generate once with each model you touched and record the result or timing (`AGENTS.md`, `CONTRIBUTING.md`). Run one GPU job at a time, with enough free memory; see [memory guard](./memory-guard-and-low-memory-mode.md) and [diagnostics](./diagnostics-tools-and-troubleshooting.md). Use an isolated home for it, with the model linked or cloned in as described under "Work against an empty folder".
 5. UI change: the repository rules also ask for a screenshot in the PR (`CONTRIBUTING.md`) and design boards update (`AGENTS.md`).
 

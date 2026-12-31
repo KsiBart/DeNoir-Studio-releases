@@ -13,13 +13,13 @@ from dataclasses import dataclass
 class Pipe:
     cls: str  # "module:Class" of the text-to-image pipeline
     config: str  # the ModelConfig factory (mflux.models.common.config.ModelConfig.<config>())
-    edit: str | None = None  # "module:Class" of the edit pipeline on the same weights (edit; extend and avatars too on Qwen)
+    edit: str | None = None  # "module:Class" of the edit pipeline on the same weights (edit and area; extend and avatars too on Qwen)
     qwen: bool = False  # Qwen-Image 2.1's own extras: the live preview fit (qwen_preview.npz) and the streamed low-memory plan
     negative_prompt: bool = False  # generate_image takes a negative_prompt
     guidance: bool = False  # generate_image uses guidance (the distilled models run at their default)
     local: bool = False  # load from the installed snapshot folder (model_path); Qwen keeps mflux's own cache lookup
     # the LoRA family this model takes (atelier/loras.py FAMILIES): every class here has lora_paths / lora_scales /
-    # bake_lora in mflux 0.24.0 (QwenImage21, QwenImage21Edit, Flux2Klein, Flux2KleinEdit, ZImage), each with its
+    # bake_lora in mflux 0.25.0 (QwenImage21, QwenImage21Edit, Flux2Klein, Flux2KleinEdit, ZImage), each with its
     # own key mapping (qwen21_lora_mapping, flux2_lora_mapping, z_image_lora_mapping). None = no LoRAs
     lora: str | None = None
     least_bits: int = 4  # never quantized below this, whatever Settings › Image precision says
@@ -31,7 +31,7 @@ PIPES = {
     "qwen-image-2.1": Pipe("mflux.models.qwen21.variants.txt2img.qwen_image_21:QwenImage21", "qwen_image_21", **_QWEN),
     "qwen-image-2.1-turbo": Pipe("mflux.models.qwen21.variants.txt2img.qwen_image_21:QwenImage21", "qwen_image_21_turbo", **_QWEN),
     # FLUX.2 klein 4B (distilled, 4 steps): mflux encodes " " as the negative itself and ignores guidance <= 1. Its edit
-    # pipeline reads the same files (the photo's latents ride along as reference tokens); no mask, so no extend
+    # pipeline reads the same files (the photo's latents ride along as reference tokens); no mask argument, so no extend
     "flux2-klein-4b": Pipe(
         "mflux.models.flux2.variants.txt2img.flux2_klein:Flux2Klein",
         "flux2_klein_4b",

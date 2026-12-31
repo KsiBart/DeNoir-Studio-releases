@@ -8,6 +8,7 @@ LTX-2.5-Diffusers' default `transformer/` is the DISTILLED model. It runs on fix
   fast               one stage: 8 sigmas at full resolution
 
 Params: prompt (optional with image: engines.video_prompt), negative_prompt, width, height, frames, fps, seed, fast, image (uploaded start frame: image-to-video),
+end_image (uploaded last frame: the clip arrives at it; one clip only, with or without image),
 last_frame (also return the clip's tail for the next clip: long_video.py), tail (an upload: start from the previous
 clip's tail, long_video.py), anchor (an upload: the long video's first picture, whose faces every later clip sees as well).
 The whole pipeline stays on the GPU: on 128 GB+ Macs no CPU offload is needed.
@@ -219,7 +220,7 @@ class Engine:
         mlx = self._mlx_start(model, progress) if plan and plan.startswith("mlx") else None
         if mlx:
             snapshot, t2v, i2v, cond = mlx
-            if p.get("image") or p.get("tail"):
+            if p.get("image") or p.get("end_image") or p.get("tail"):
                 self._vae_encoder()
         else:
             t2v, i2v, upsample = self._pipes(model.repo, progress, bool(plan))
@@ -250,7 +251,11 @@ class Engine:
         crf = {"crf": LTX2_5_IMAGE_CRF} if mlx else {}
         image = load_image(opaque(str(config.UPLOADS / p["image"]))) if p.get("image") else None  # a cut-out starts on white
         pipe, start = (i2v, {"image": image} | ({"image_crf": LTX2_5_IMAGE_CRF} if mlx else {})) if image is not None else (t2v, {})
-        sound.prefix = cond.faces = None
+        sound.prefix = cond.faces = cond.last = None
+        if p.get("end_image"):
+            end = load_image(opaque(str(config.UPLOADS / p["end_image"])))
+            cond.last = frames - 1
+            pipe, start = cond, {"conditions": [LTX2VideoCondition(frames=i, index=n, **crf) for i, n in ((image, 0), (end, -1)) if i is not None]}
         if p.get("last_frame"):  # long_video.py: every clip through the condition pipeline, whose sound scheduler keeps the tail
             pipe, start = cond, {"conditions": [LTX2VideoCondition(frames=image, index=0, **crf)] if image is not None else None}
         if p.get("tail"):  # long_video.py: the clip opens on the previous clip's last second, picture and sound
@@ -506,6 +511,10 @@ class ContinuePipeline(LTX2ConditionPipeline):
     then, and the likeness slipped. The engine brings the picture close to them first (faces.close_up; docs/LONG_VIDEO.md)."""
 
     faces, BEFORE = None, 1.0
+    last = None  # a clip with an end picture: its last frame's number. diffusers dates a keyframe at the start of its 8 frames
+
+    def _prepare_keyframe_coords(self, *args, pixel_frame_idx, **kwargs):
+        return super()._prepare_keyframe_coords(*args, pixel_frame_idx=pixel_frame_idx if self.last is None else self.last, **kwargs)
 
     def prepare_latents(self, *args, **kwargs):
         latents, mask, clean, coords = super().prepare_latents(*args, **kwargs)

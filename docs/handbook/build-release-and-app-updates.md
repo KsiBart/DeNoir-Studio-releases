@@ -291,9 +291,7 @@ Done when: the built DMG, opened in Finder, shows readable names and nothing cut
 14. Symptom: a second DMG setup fails copying `uv` after you edit `setup.sh`. -> The older copy can be read-only. -> Keep `install -m 755`, not `cp`. (code)
 15. Symptom: macOS blocks a downloaded app. -> The DMG was not signed and notarized. -> Publish only one that passes the signature check. (code)
 16. Symptom: you look for a Mac App Store or TestFlight build of the Mac app. -> There is none: first launch downloads Python and engines, which a sandboxed app cannot do (the reason is unverified, from session 2026-12-04). -> Ship the Developer ID DMG.
-17. Symptom: `scripts/build_marketing.sh` fails or changes a running app. -> It uses port 7860, where your own app may be; after six screenshots it reads a `monitor_layout` setting that no longer exists and stops with `KeyError`. -> Repair it and point it at a test server before use (recipe in [brand](./configuration-brand-and-feature-switches.md)). (code)
-
-18. Symptom: a DMG install says "Up to date" although a newer release exists. -> `app/.repo` names the code repository, which is private since 2026-12-25: installs from the v0.8.0 DMG published before that date, and from DMGs built before f521e9c. -> Quit the app, put `KsiBart/DeNoir-Studio-releases` into `~/Library/Application Support/<name>/app/.repo`, open it again; or install the DMG of a HIGHER version, whose setup writes `.repo` anew. The republished v0.8.0 DMG does not help: `Setup.swift` skips the setup when the installed version is the same. (code)
+17. Symptom: a DMG install says "Up to date" although a newer release exists. -> `app/.repo` names the code repository, which is private since 2026-12-25: installs from the v0.8.0 DMG published before that date, and from DMGs built before f521e9c. -> Quit the app, put `KsiBart/DeNoir-Studio-releases` into `~/Library/Application Support/<name>/app/.repo`, open it again; or install the DMG of a HIGHER version, whose setup writes `.repo` anew. The republished v0.8.0 DMG does not help: `Setup.swift` skips the setup when the installed version is the same. (code)
 
 ## Verify
 

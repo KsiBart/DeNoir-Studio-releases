@@ -50,6 +50,9 @@ export async function refuseFile(file, opts) {
 }
 export const isVideo = (path) => /\.(mp4|mov|webm|m4v|mkv)$/i.test(path);
 export const mediaUrl = (path) => `/outputs/${path.split("/").map(encodeURIComponent).join("/")}`;
+// A picture shown large, measured or drawn on gets its own URL: WebKit (the app's window) gives a second image of a URL
+// the thumbnail's small decode, naturalWidth included (91 px for 896, 2026-12-31). Chrome doesn't, so check in the app.
+export const wholeUrl = (url) => `${url}?view`;
 
 const DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>';
 
@@ -98,8 +101,7 @@ export function media(path, { controls = false, large = false } = {}) {
   const src = mediaUrl(path);
   return isVideo(path)
     ? h("video", { src: `${src}#t=0.1`, controls, muted: !controls, playsinline: true, preload: "metadata" }) // #t: WebKit draws no frame for a paused video otherwise
-    // The big view gets its own URL: WebKit otherwise reuses a thumbnail's small decode and shows the image at thumbnail size.
-    : h("img", large ? { src: `${src}?view`, alt: "" } : { src, loading: "lazy", alt: "" });
+    : h("img", large ? { src: wholeUrl(src), alt: "" } : { src, loading: "lazy", alt: "" });
 }
 
 // Drop zone that uploads the chosen file and calls onChange(storedName | null).
@@ -315,6 +317,7 @@ export function lightbox(job, { onReuse, index = 0, back = document.activeElemen
     ["Likeness", ids && Object.entries(scoresOf(p, index)).map(([id, x]) => `${team.length > 1 ? `${state.avatars.find((a) => a.id === id)?.name || "?"} ` : ""}${likeness(x).word}${x == null ? "" : ` (${x.toFixed(2)})`}`).join(" · ")],
     ["Face lock", faceLockNote(job).replace(/^Face not locked · /, "Not locked · ")],
     ["Extend", p.extend_note],
+    ["Area", p.area && (p.area_note || (p.prompt && !p.area.remove ? "Changed, the rest untouched" : "Removed, the rest untouched"))],
     ["Made", [when, duration(job)].filter(Boolean).join(" · ")], // as Info: "Today, 15:18 · 1 min 42 s"
   ].filter(([, v]) => v != null && v !== "" && v !== false && v !== 0);
   const { change, make } = lightboxActions(job, index, () => close(false));

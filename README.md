@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="marketing/icon-1024.png" width="128" alt="DeNoir Studio icon">
+  <img src="atelier/ui/brand/logo.png" width="128" alt="DeNoir Studio icon">
 </p>
 
 <h1 align="center">DeNoir Studio</h1>
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="marketing/banner.png" alt="DeNoir Studio screenshot" width="900">
+  <img src="docs/screens/banner.jpg" alt="DeNoir Studio screenshot" width="900">
 </p>
 
 ## Why DeNoir Studio
@@ -41,9 +41,11 @@ DeNoir Studio is a simple app for the **current** generation of open image and v
 | **Image** | Text to image, image to image, 1–8 images per run, aspect presets up to 2K, seed, steps, guidance, negative prompt. Five models to pick from |
 | **Start from a photo** | Edit it by saying what to change, redraw it, or make a new picture that follows its pose or depth (Z-Image Turbo with a small add-on) |
 | **LoRA library** | Your own `.safetensors` files on any image model, up to three at once, each with its own strength; the app shows which model each file fits and its trigger words |
-| **Video** | Text to video and image to video, with generated sound, clips up to 15 s and long videos up to 1 min 30 s joined from clips that keep the same face, look and sound. The prompt is optional with a start image. 16:9 / 9:16 / 1:1 / the photo's own shape. Quality (two-stage) or Fast: 5 s of 1280×704 in about a minute on an M5 Ultra |
+| **Video** | Text to video and image to video, with generated sound, clips up to 15 s and long videos up to 1 min 30 s joined from clips that keep the same face, look and sound. The prompt is optional with a start image; a clip can also end on a photo you pick. 16:9 / 9:16 / 1:1 / the photo's own shape. Quality (two-stage) or Fast: 5 s of 1280×704 in about a minute on an M5 Ultra |
+| **Edit area** | Mark a part of a picture by clicking an object, with a brush, lasso or box, or take the whole background; say what should be there, or remove it. The rest stays pixel for pixel; 1, 2 or 4 versions, and Hold for original to compare |
 | **Upscale** | ×2 or ×4 on any image result with SeedVR2 7B: real added detail, up to 4096 px (in tiles on 16–36 GB Macs) |
 | **Remove background** | On any image result with BiRefNet: a transparent PNG at full size, hair included |
+| **Avatars** | Make a fictional person once and put the same face in any picture or clip, up to three together |
 | **Face Swap** | Swap a face into a photo or a whole video, optional face enhancer |
 | **Example prompts** | An Examples menu above the prompt on Image and Video; add your own in a JSON file (Settings → Appearance → Example prompts) |
 | **Gallery** | Every result with its prompt and settings; click one to open it with its prompt and settings filled in, ready to tweak and run again; hover for a Download button (save anywhere, Downloads first) |
@@ -57,14 +59,14 @@ DeNoir Studio is a simple app for the **current** generation of open image and v
 
 | | |
 |---|---|
-| ![Image: text to image with Qwen-Image 2.1](marketing/screen-image.png) | ![Face Swap: a face moved onto a street photo](marketing/screen-faceswap.png) |
-| **Image**: write a prompt, pick a shape, generate | **Face Swap**: drop a face and a photo or video |
-| ![Video: text or start image to video with sound](marketing/screen-video.png) | ![Gallery of every result](marketing/screen-gallery.png) |
-| **Video**: clips with sound, from text or an image | **Gallery**: every result with its settings |
-| ![Monitor dashboard with gauges, memory and jobs](marketing/screen-monitor-dashboard.png) | ![Monitor graphs](marketing/screen-monitor-graphs.png) |
-| **Monitor · Dashboard**: memory, loaded models, jobs | **Monitor · Graphs**: three minutes of live history |
-| ![Settings with automatic hardware tuning](marketing/screen-settings.png) | ![Models screen with one-click installs](marketing/screen-models.png) |
-| **Settings**: tuned for your Mac, all of it changeable | **Models**: install from the publisher in one click |
+| ![Image screen with a finished picture of a reading nook](docs/screens/image.jpg) | ![Edit area: the armchair is marked and a new one described](docs/screens/area.jpg) |
+| **Image**: write a prompt, pick a shape, generate | **Edit area**: click an object, say what should be there |
+| ![Video screen with a tram climbing a street](docs/screens/video.jpg) | ![Face Swap with a before and after slider](docs/screens/faceswap.jpg) |
+| **Video**: clips with sound, from text or a photo | **Face Swap**: drop a face and a photo or video |
+| ![Avatars: people to use again in any picture](docs/screens/avatars.jpg) | ![Gallery of every result](docs/screens/gallery.jpg) |
+| **Avatars**: the same person in every picture | **Gallery**: every result with its settings |
+| ![Models screen with one-click installs](docs/screens/models.jpg) | ![Monitor with live graphs, memory and jobs](docs/screens/monitor.jpg) |
+| **Models**: install from the publisher in one click | **Monitor**: load, memory and jobs, live |
 
 All people in these screenshots are fictional and were generated with DeNoir Studio.
 
@@ -128,6 +130,7 @@ DeNoir Studio gives you uncensored local models. FaceFusion's own content filter
 
 ## Roadmap
 
+- [x] Edit area: mark a part of a picture, or click an object, and change or remove it; the rest stays pixel for pixel (FLUX.2 klein 4B, Qwen-Image 2.1, SAM 2.1)
 - [x] Edit your own photo, Extend, and remove the background (Qwen-Image 2.1 edit, FLUX.2 klein 4B edit, BiRefNet)
 - [x] SeedVR2 upscaling for images
 - [x] Signed and notarized DMG (Python and the engines install on first launch)

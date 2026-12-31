@@ -1,4 +1,4 @@
-import { chooseLine, dropZone, h, toast } from "../ui.js";
+import { chooseLine, dropZone, h, toast, wholeUrl } from "../ui.js";
 import { ago, aspectOf, avatarPicker, fit, generate, makeOnKey, modelPicker, plainPrompt, promptChips, recentPanel, restore, RETRY_DROP, studio, teamNames, withChips, withPeople } from "./studio.js";
 import { api, jobsOf, setting, state, subscribe, teamOf } from "../store.js";
 import { button, didntFinish, fmt, icon, makeRow, missingModel, modelName, queueLine, rovingFocus, runName, statusText, stopButton, tooBig, waitingIndex } from "../kit.js";
@@ -8,7 +8,7 @@ import { enhancer, hint as chips } from "./enhance.js";
 const SIZES = { "16:9": [1280, 704], "9:16": [704, 1280], "1:1": [960, 960], "3:2": [768, 512] };
 // seconds, one row for every length (r4 #26): past the model's longest clip it is one job of joined clips (long_video.py)
 const LENGTHS = [3, 5, 10, 15, 30, 60, 90];
-const form = { model: null, prompt: "", negative_prompt: "", ratio: "16:9", width: 1280, height: 704, seconds: 5, fps: 24, seed: "", image: null, aspect: null, fast: false, avatars: [], face_lock: true, vary_expression: true, vary_hair: false,
+const form = { model: null, prompt: "", negative_prompt: "", ratio: "16:9", width: 1280, height: 704, seconds: 5, fps: 24, seed: "", image: null, end_image: null, aspect: null, fast: false, avatars: [], face_lock: true, vary_expression: true, vary_hair: false,
   from: null }; // from: the start image is a frame of a clip (R2 V4): {label: "Last frame", prompt, ratio}
 // "Original": the start image's shape at the pixel count of the model's default size, on LTX's grid (engines.GRID)
 const PIXELS = 1280 * 704, GRID = [64, 256, 1920];
@@ -21,12 +21,14 @@ const videoModel = () => state.models.find((m) => m.kind === "video" && m.status
 const lowMemory = () => !!videoModel()?.low_memory; // docs/LOW_MEMORY.md
 const clipMax = () => videoModel()?.clip_seconds || 10; // the longest clip of a joined video
 const singleMax = () => videoModel()?.single_clip_seconds || clipMax(); // up to this a video is one clip (16 GB Macs: longer than clipMax)
+// The frames asked for: a length one clip can have is never a few frames over it (15 s at 30 fps was two joined clips for 2 frames)
+const framesOf = (seconds, fps) => seconds <= singleMax() ? Math.min(seconds * fps + 1, Math.floor((singleMax() * fps) / 8) * 8 + 1) : seconds * fps + 1;
 // frames of each clip a length is made of: long_video.is_long and plan on the server, kept in step
 // (rest: the missing part of a stopped video, whose first clip opens on the kept one's last second too: rest_plan)
 const clipsOf = (seconds, fps, rest = false) => {
   const longest = Math.floor((clipMax() * fps) / 8) * 8 + 1;
   const lap = Math.max(1, Math.round(fps / 8)) * 8 + 1; // each clip opens on the last second of the one before
-  const frames = rest ? Math.floor((seconds * fps + lap) / 8) * 8 + 1 : seconds * fps + 1;
+  const frames = rest ? Math.floor((seconds * fps + lap) / 8) * 8 + 1 : framesOf(seconds, fps);
   if (frames <= (rest ? longest : Math.max(longest, Math.floor((singleMax() * fps) / 8) * 8 + 1))) return [frames];
   const n = Math.ceil((frames - lap) / (longest - lap));
   const k = Math.round((frames - n + (n - 1) * lap) / 8); // 8-frame steps over all clips
@@ -77,7 +79,7 @@ function phaseOf(job) {
 const draftReady = (job) => !job.params.fast && ["upscale", "refine", "encode"].includes(phaseOf(job));
 // the picture of a run before it has a clip: the draft's first frame (server PREVIEWS), else the start image
 const previewOf = (job) => draftReady(job) ? `/api/jobs/${job.id}/preview?s=draft`
-  : job.params.image ? `/uploads/${encodeURIComponent(job.params.image)}` : null;
+  : job.params.image ? wholeUrl(`/uploads/${encodeURIComponent(job.params.image)}`) : null;
 
 const marks = new Map(); // job id (and clip) -> {phase: when first seen}, for "Draft ✓ 0:41"
 function mark(job) {
@@ -104,11 +106,11 @@ function progressCard(job, { others }) {
   const left = leftOf(job);
   // loading says only loading (R2 V2): how much of the model is in memory, no steps that all read "next"
   if (phase === "load") {
-    const gb = /(\d+) of (\d+) GB/.exec(job.stage || "");
+    const gb = /(\d+) of (\d+) GB/.exec(job.stage || ""), wait = /^Waiting for memory · (\d+) GB needed, (\d+) GB free/.exec(job.stage || ""); // the sidebar's words
     return h("div", { class: "progress-card vcard", role: "status" },
       h("div", { class: "vcard-head" },
-        h("div", {}, h("h3", {}, `Loading ${modelName(job.model)}`),
-          h("p", {}, gb ? `${gb[1]} of ${gb[2]} GB into memory · the first run after a restart takes longer` : "Reading the model into memory")),
+        h("div", {}, h("h3", {}, wait ? "Waiting for memory" : `Loading ${modelName(job.model)}`),
+          h("p", {}, wait ? `Needs ${Math.max(1, wait[1] - wait[2])} GB more. Close other apps, or wait: it starts by itself` : gb ? `${gb[1]} of ${gb[2]} GB into memory · the first run after a restart takes longer` : "Reading the model into memory")),
         others > 0 && queue(`${others} waiting ›`), stop),
       h("div", { class: "bar load" }, h("i", { style: `width:${gb ? Math.round((gb[1] / gb[2]) * 100) : 0}%` })));
   }
@@ -176,7 +178,7 @@ function slimLine(job) {
 let busyEl = null;
 function busyStage(job) {
   const failed = job.state === "error";
-  const src = failed ? (job.params.image ? `/uploads/${encodeURIComponent(job.params.image)}` : null) : previewOf(job), key = `${job.id}|${src}|${job.state}`;
+  const src = failed ? (job.params.image ? wholeUrl(`/uploads/${encodeURIComponent(job.params.image)}`) : null) : previewOf(job), key = `${job.id}|${src}|${job.state}`;
   if (busyEl?.dataset.key === key) return busyEl;
   const { width = 1280, height = 704 } = job.params;
   const label = failed ? null : draftReady(job) ? `Draft preview · ${width / 2}×${height / 2}` : src ? "Start image" : job.state === "queued" ? "Waiting to start" : job.params.fast ? "The clip shows here when it is done" : "The draft frame shows here";
@@ -239,7 +241,7 @@ export function videoView() {
   const hasClips = () => jobsOf("video").some((j) => j.kind === "video" && j.outputs.length);
   let clipsShown = hasClips();
   const reuse = (job) => {
-    form.from = null;
+    form.from = form.image = form.end_image = null; // a job without a start or end photo may not name it (an agent's)
     restore(form, { ...job.params, prompt: plainPrompt(job.params), avatars: teamOf(job.params), model: job.model, seconds: Math.round((job.params.frames - 1) / job.params.fps) }, SIZES);
     if (!setting("prompt_helper")) Object.assign(chips, { camera: job.params.camera ?? null, motion: job.params.motion ?? null }); // its chips come back too
     if (form.ratio !== "Original") form.aspect = null; // another image: measure it, so Original can be offered
@@ -259,6 +261,7 @@ export function videoView() {
     const empty = !form.prompt.trim(); // a start image may go without a prompt (owner, 2026-12-06); without one a prompt is needed
     if (empty && !form.image) return foot.setReason("Write a prompt, or add a start image", true);
     if (!go.hasAttribute("aria-busy")) go.disabled = false; // not while generate() adds it to the queue
+    if (form.end_image && form.seconds > singleMax()) return foot.setReason(`A clip that ends on a photo can be up to ${fmt.duration(singleMax())}`, true);
     const busy = queueLine();
     const cont = form.image && form.from; // one line: the size makes way for the queue or the continued clip
     const chipped = !setting("prompt_helper") && (chips.camera || chips.motion);
@@ -299,8 +302,20 @@ export function videoView() {
             h("button", { type: "button", class: "link-btn", onclick: () => pickImage(null) }, "Remove"))));
     return h("div", { class: "start-slot" }, zone,
       h("div", { class: "start-side" },
-        chooseLine(form.image ? "Drop another" : "Drop", () => zone.click(), ([n]) => pickImage(n)),
+        chooseLine("Drop", () => zone.click(), ([n]) => pickImage(n)),
         examples));
+  };
+
+  // the clip's last frame (params.end_image): offered once there is a start photo
+  const endImage = () => {
+    const pick = (n) => { form.end_image = n; build(); };
+    const zone = dropZone({ label: icon("plus"), value: form.end_image, onChange: pick });
+    zone.setAttribute("aria-label", form.end_image ? "End on a photo: click to replace" : "End on a photo: drop one or click to choose");
+    zone.setAttribute("role", "button");
+    zone.onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === zone) { e.preventDefault(); zone.click(); } };
+    return h("div", { class: "field" }, h("label", {}, "End on a photo", h("span", { class: "opt" }, "optional")),
+      h("div", { class: "start-slot" }, zone, h("div", { class: "start-side" }, chooseLine("Drop", () => zone.click(), ([n]) => pick(n)),
+        h("small", {}, "The clip ends on this picture"))));
   };
 
   // Camera and Motion without the helper (with it they sit on the Improve prompt card): Auto first (r4 #21), one of each, a second click goes back to Auto;
@@ -354,6 +369,7 @@ export function videoView() {
         ready && modelPicker("video", Object.assign(form, { onModel: build })),
         h("div", { class: "field" }, h("div", { class: "label-row" }, h("label", {}, "Prompt"), enh.button), withPeople(form, prompt), enh.note, enh.card, !setting("prompt_helper") && chipRows(), promptChips("video", form, SIZES, build, { style: false })),
         h("div", { class: "field" }, h("label", {}, "Start from a photo", h("span", { class: "opt" }, "optional")), startImage(pickImage)),
+        (form.image || form.end_image) && endImage(),
         people,
         h("div", { class: "field clip" }, h("label", {}, "Clip"),
           seg("Shape", shapes.map((r) => [r, r, null, r === "Original" ? "The start image's own shape" : null]), form.ratio, (r) => {
@@ -377,12 +393,12 @@ export function videoView() {
   };
   go.onclick = () => {
     if (go.disabled) return;
-    const { negative_prompt, width, height, seconds, fps, seed, image, fast } = form;
+    const { negative_prompt, width, height, seconds, fps, seed, image, end_image, fast } = form;
     const camera = setting("prompt_helper") ? null : chips.camera, motion = setting("prompt_helper") ? null : chips.motion; // the helper's own chips go into its rewrite
     const prompt = withChips(form.prompt, { camera, motion });
     const avatars = form.avatars?.length ? form.avatars : null;
     const shape = image && form.ratio === "Original" ? "original" : null; // the server sizes it from the image
-    generate("video", form, { prompt, negative_prompt, width, height, shape, fps, frames: seconds * fps + 1, seed: seed === "" ? null : Number(seed), image, fast, camera, motion, avatars, face_lock: avatars ? form.face_lock : null, ...(avatars?.length === 1 && { vary_expression: form.vary_expression !== false, vary_hair: !!form.vary_hair }) }, go);
+    generate("video", form, { prompt, negative_prompt, width, height, shape, fps, frames: framesOf(seconds, fps), seed: seed === "" ? null : Number(seed), image, ...(end_image && { end_image }), fast, camera, motion, avatars, face_lock: avatars ? form.face_lock : null, ...(avatars?.length === 1 && { vary_expression: form.vary_expression !== false, vary_hair: !!form.vary_hair }) }, go);
   };
   build();
   // a model installed (or removed) here or in Models, avatars loaded after the screen opened; the queue moves the foot
@@ -399,7 +415,7 @@ export function videoView() {
     try {
       const { name } = await api.frameOf(job.id, index, at === "last" ? "last" : at.toFixed(2));
       const p = job.params, ratio = Object.keys(SIZES).find((r) => SIZES[r][0] === p.width && SIZES[r][1] === p.height);
-      Object.assign(form, { image: name, aspect: p.width / p.height, prompt: plainPrompt(p), ratio: ratio || "Original",
+      Object.assign(form, { image: name, end_image: null, aspect: p.width / p.height, prompt: plainPrompt(p), ratio: ratio || "Original",
         from: { label: at === "last" ? "Last frame" : `Frame at ${clock(at)}`, prompt: plainPrompt(p) || "your clip", ratio: ratio || "Original" } });
       [form.width, form.height] = ratio ? SIZES[ratio] : [p.width, p.height];
       build();
@@ -437,7 +453,7 @@ export function videoView() {
     actions: clipActions,
     cleanup: () => { off(); unkey(); recent.cleanup(); enh.cleanup(); },
     onInput: (p) => {  // a start image from another screen keeps its own shape
-      Object.assign(form, { image: p.image, aspect: p.aspect, from: null });
+      Object.assign(form, { image: p.image, end_image: null, aspect: p.aspect, from: null });
       original();
       build();
     },
@@ -478,7 +494,7 @@ export function videoView() {
 
 // Avatars → "Use in Video": a clip of that person (a start frame is drawn first)
 export function useAvatarInVideo(id) {
-  Object.assign(form, { avatars: [id], image: null, prompt: "", from: null });
+  Object.assign(form, { avatars: [id], image: null, end_image: null, prompt: "", from: null });
   if (form.ratio === "Original") { form.ratio = "16:9"; [form.width, form.height] = SIZES["16:9"]; }
   location.hash = "video";
 }

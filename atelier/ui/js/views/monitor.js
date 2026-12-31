@@ -13,10 +13,10 @@ const num = (b) => (b >= 10 * GB ? Math.round(b / GB) : (b / GB).toFixed(1)); //
 const gb = (b) => `${num(b)} GB`;
 const clock = (s) => { const t = Math.max(0, Math.round(s)); return `${(t / 60) | 0}:${String(t % 60).padStart(2, "0")}`; };
 const SCREEN = { image: "Image", video: "Video", faceswap: "Face Swap", avatars: "Avatars" };
-const ENGINE = { mlx_image: "Image engine", ltx_video: "Video engine", facefusion: "Face swap engine", mlx_upscale: "Upscaler", birefnet: "Background remover" };
+const ENGINE = { mlx_image: "Image engine", ltx_video: "Video engine", facefusion: "Face swap engine", mlx_upscale: "Upscaler", birefnet: "Background remover", select_object: "Object picker" };
 const MEM_COLORS = { app: "#c4b5fd", other: "#ec4899", system: "#f5a65b66" };
 const WINDOW = 179; // seconds from the oldest to the newest of the server's 180 samples
-const RETRY_DROP = ["identity", "face_lock_note", "face_lock_notes", "extend_note", "duration", "favourite", "strength_changes"]; // written by the run, not settings
+const RETRY_DROP = ["identity", "face_lock_note", "face_lock_notes", "extend_note", "area_note", "duration", "favourite", "strength_changes"]; // written by the run, not settings
 const FOLDER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/></svg>';
 const INFO = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>';
 const CLOCK = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
@@ -56,12 +56,13 @@ const ratio = (w, hgt) => (w && hgt ? Object.keys(RATIOS).find((r) => Math.abs(R
 export function jobTitle(j) {
   const p = j.params || {};
   if (j.kind === "upscale") return `Upscale ×${p.scale || 2}`;
+  if (p.area) return p.prompt && !p.area.remove ? "Area changed" : "Area removed";
   const more = j.kind === "image" ? `${p.count || 1} ${p.count > 1 ? "images" : "image"}`
     : j.kind === "video" ? [p.frames && p.fps && `${Math.round((p.frames - 1) / p.fps)} s`, ratio(p.width, p.height)].filter(Boolean).join(" · ")
     : j.kind === "faceswap" ? (/\.(mp4|mov|webm|m4v)$/i.test(p.target || "") ? "video" : "picture") : "";
   return [kindLabel(j.kind), more].filter(Boolean).join(" · ");
 }
-export const jobDetail = (j) => plainPrompt(j.params || {}) || (j.params?.image || j.params?.target || "").split("/").pop();
+export const jobDetail = (j) => plainPrompt(j.params || {}) || (j.params?.source_prompt && `from “${plainPrompt({ prompt: j.params.source_prompt })}”`) || (j.params?.area ? "What was marked" : (j.params?.image || j.params?.target || "").split("/").pop());
 
 function thumb(j, size = "") {
   const fallback = () => h("span", { class: `mon-thumb${size}`, "aria-hidden": "true" }, icon({ video: "video", faceswap: "face" }[screenOf(j.kind)] || "image"));
@@ -339,7 +340,7 @@ function memoryCard() {
         onClick: () => unloadEngine(e) })))),
     h("div", { class: "mon-engine" }, h("i", { style: `background:${MEM_COLORS.app}` }),
       h("div", { class: "mon-engine-name" }, h("b", {}, brandName()), h("span", { class: "mon-muted" }, loaded.length ? " · window and server" : " · window and server · no model loaded, the next job loads one")),
-      h("span", { class: "mon-engine-gb" }, gb(app)), h("span"), h("span")));
+      h("span", { class: "mon-engine-gb" }, app > 5e7 ? gb(app) : ""), h("span"), h("span")));
     if (back) rows.querySelector(`[data-engine="${back}"]`)?.focus();
   };
   return { el, render };

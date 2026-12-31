@@ -6,7 +6,7 @@ from the model's Hugging Face page, its licence, the publisher's repo, or the in
 
 **How it was checked**
 
-- **Pinned libraries:** `pyproject.toml` / `uv.lock` pin `mflux==0.24.0`, `diffusers==0.43.0`, `mlx` 0.32.5,
+- **Pinned libraries:** `pyproject.toml` / `uv.lock` pin `mflux==0.25.0` (since 2026-12-31; 0.24.0 when this was written), `diffusers==0.43.0`, `mlx` 0.32.5,
   `torch` 2.15.0, `transformers` 5.24.1. The model classes below were listed from the installed packages in the main
   checkout's `.venv` (same lock): `mflux.models.common.config.model_config.AVAILABLE_MODELS`, the `variants/` folders
   of `mflux/models/*`, and the classes `diffusers/__init__.py` exports.
@@ -154,9 +154,12 @@ commercial-friendly video-to-audio model in the pinned libraries was found.**
   diffusers/PyTorch, not mflux: a small PyTorch engine or the outpaint engine on MPS.
 - **Distilled / fast variants:** already have Qwen-Image 2.1 Turbo; add Z-Image Turbo (8 steps), FLUX.3 klein (16 steps,
   no guidance), Krea 2 Turbo (8 steps), Kandinsky 6 Lite distill (10 steps), Wan Animate-2 Distilled.
-- **Upgrade to mflux 0.25.0?** Gains Ideogram 4.6 (licence unread), SenseNova-U1.5, LoRA loading and training. Risk:
-  "pre-quantized repos are now used by default" and `--quantize` changes could change what `_quantize` and
-  `stream.mlx_*` see (unverified); requires re-running the low-memory checks. Not needed for anything in the top 5.
+- **Upgrade to mflux 0.25.0: done 2026-12-31.** Same prompts and seeds on both versions, M5 Ultra, another app holding
+  ~90 GB. FLUX.2 klein and Z-Image: identical pictures. SeedVR2 ×2 of 1024²: 14.8 → 7.9 s warm, peak 34.0 → 25.9 GB;
+  8-bit plan 17.6 → 11.3 GB, 4-bit 13.8 → 7.5 GB, tiled 8.4 → 6.9 GB, same quality (only fine grain differs).
+  Qwen-Image 2.1: 45.8 → 37.3 GB, Turbo 45.3 → 36.8 GB, Turbo edit 46.0 → 38.5 GB, no visible difference. The
+  "pre-quantized repos by default" change does not reach the app: every model is loaded from its own folder.
+  Not tested: a Qwen LoRA (none here). `peak_gb` in `models.py` still holds the 0.24 figures (safe upper bounds).
 
 ## 1. Ranked top 5: add next
 
@@ -208,6 +211,20 @@ Diffusers side (pinned 0.43.0), each needs its own new engine first, then is an 
 
 ## 3. Skip, and why
 
+**FaceFusion 3.10.1 (looked at on 2026-12-31, stays 3.9.2).** The same swap on an M5 Ultra with nothing else running, a 97-frame
+1280x704 clip with Sharpen face detail: 47.3 s on 3.9.2 (CPU), 41.0 s on 3.10.1 (CPU), 39.3 s on 3.10.1 (CoreML, second run). Without sharpening
+5.7 s on both. The pictures differ by 0.2 to 0.3 of 255. Not worth a new engine download for everyone; look again when 3.9.2 stops working or a
+release brings better faces.
+
+**Kandinsky ImageSR 2.0 Flash (MIT, 2B, one step, 4.2 GB; compared on 2026-12-31, SeedVR2 7B stays the upscaler).** Five pictures on an M5
+Ultra, the publisher's pipeline on MPS against SeedVR2 on mflux 0.25: ×2 of 448x592 1.1 to 3.3 s against 1.8 s; ×2 of 896x1184 4.4 against 7.1 s;
+×4 of 768x512 6.6 against 10.7 s. As close to the original as SeedVR2 on halved pictures (5.9 against 6.2, 2.3 against 2.4 of 255), a little
+worse on a small damaged JPEG (7.6 against 7.2). Sharper, with harder skin lines on portraits; no memory gain at bf16. Worth another look as
+the upscaler for 16 GB Macs (its GGUF Q8 was not tried), as a small MPS engine.
+
+**New since 2026-12-20, looked at on 2026-12-31:** MAGI-2 (482B video model, 965 GB of weights) is out of reach; DreamLite2 (CC BY-NC) and
+Refrain (non-commercial, Anima) fall under the rule below.
+
 - **Non-commercial weights** (BACKLOG rule): FLUX.2 dev, FLUX.2 klein 9B / base 9B / 9b-kv, FLUX.1 Krea dev and the
   FLUX.1 Fill/Depth/Kontext family, Ideogram 4, Anima, Lucy Edit, MMAudio, black-forest-labs/flung-8b (CC BY-NC; it is
   a text-generation model anyway).
@@ -219,8 +236,6 @@ Diffusers side (pinned 0.43.0), each needs its own new engine first, then is an 
   a prompt helper), CogVideoX 1.5 (2024), Mochi (repo not found).
 - **Licence not read, check before any work:** Bria FIBO 2.0, Comfy-Org Lens, SkyReels V3, Stable Audio 3,
   Ideogram 4.6 (mflux 0.25).
-- **An mflux upgrade now:** nothing in the top 5 needs 0.25.0, and its default switch to pre-quantized repos touches
-  the low-memory paths that took a week to measure.
 
 ## Sources
 

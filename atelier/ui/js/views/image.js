@@ -62,7 +62,7 @@ const CANT = { edit: "edit photos", image_to_image: "start from a photo", avatar
 // "Editing photos needs Qwen-Image 2.1 or Qwen-Image 2.1 Turbo": the models that can, named from the models list
 const lacks = (f) => {
   const names = state.models.filter((m) => m.kind === "image" && m.features?.includes(f)).map((m) => m.name);
-  return names.length ? `${WHAT[f]} ${names.join(" or ")}` : `${WHAT[f]} another model`;
+  return names.length ? `${WHAT[f]} ${names.slice(0, -2).concat(names.slice(-2).join(" or ")).join(", ")}` : `${WHAT[f]} another model`;
 };
 const reason = (f) => h("small", { class: "menu-why" }, lacks(f)); // a disabled reason in words (R2)
 // ---- LoRAs: the files in the data folder's loras/ (GET /api/loras), refreshed when the screen opens and the window regains focus
@@ -145,10 +145,10 @@ export function imageView() {
   const body = h("div", { class: "composer-body" });
   const controls = h("div", { class: "controls pinned icomposer" }, body, h("div", { class: "composer-foot" }, foot));
   let missing = null; // the stage's missing-model card, kept so download progress and focus survive redraws
-  const reuse = (job) => { if (job.kind !== "image" || job.params.extend) return; // a derived result leaves the prompt box alone (R4 #84)
+  const reuse = (job) => { if (job.kind !== "image" || job.params.extend || job.params.area) return; // a derived result leaves the prompt box alone (R4 #84)
     if (form.model && can("guidance")) guidanceOf[form.model] = form.guidance; // the one you gave the model you leave stays
     const d = state.models.find((x) => x.id === job.model)?.defaults || {}; // a job without them (MCP sends neither) ran at its model's own
-    restore(form, { edit_image: null, control: null, control_image: null, style: "", loras: [], ...(d.steps && { steps: d.steps }), ...(d.guidance != null && { guidance: d.guidance }), ...reusable(job.params), prompt: plainPrompt(job.params), ...((job.params.extend || job.kind !== "image") && { image: null }), avatars: teamOf(job.params), model: job.model }, SIZES); form.loras = (Array.isArray(form.loras) ? form.loras : []).map((l) => ({ name: l.name, scale: loraScale(l.scale, lib.scale) })); const out = leftOut(tidyLoras()); if (out) toast(out); measure(build); build(); }; // an extend's, upscale's or cut-out's input is not a photo to redraw
+    restore(form, { edit_image: null, control: null, control_image: null, style: "", loras: [], ...(d.steps && { steps: d.steps }), ...(d.guidance != null && { guidance: d.guidance }), ...reusable(job.params), prompt: plainPrompt(job.params), ...((job.params.extend || job.params.area || job.kind !== "image") && { image: null }), avatars: teamOf(job.params), model: job.model }, SIZES); form.loras = (Array.isArray(form.loras) ? form.loras : []).map((l) => ({ name: l.name, scale: loraScale(l.scale, lib.scale) })); const out = leftOut(tidyLoras()); if (out) toast(out); measure(build); build(); }; // an extend's, upscale's or cut-out's input is not a photo to redraw
   const recent = recentPanel("image", form, SIZES, { reuse, rebuild: () => build(),
     settings: () => ({ width: form.width, height: form.height, count: form.count, steps: form.steps, guidance: form.guidance, style: form.style || null }) });
   const ready = () => installed().length > 0;
@@ -332,11 +332,11 @@ export function imageView() {
           clearedNote(id, gone);
           build();
         }), models.filter((x) => tooBig(x)).map((x) => h("small", { class: "menu-why" }, `${x.name} ${tooBig(x).replace(/^N/, "n")}`))),
-      can("avatars") ? avatarPicker(form, build) : h("div", { class: "avatar-pick" }, h("div", { class: "av-lbl" }, h("span", {}, "People")), reason("avatars")),
       h("div", { class: "field" }, h("div", { class: "label-row" }, h("label", {}, edit ? "What to change" : av ? "Scene" : "Prompt"), enh.button), withPeople(form, prompt),
         enh.note, enh.card, // the helper's card opens here, under the prompt it changes, never over the picture (R4 #31)
         !edit && promptChips("image", form, SIZES, build, { tries: !av })),
       h("div", { class: "field" }, h("label", {}, "Start from a photo", !(form.edit_image || shaped()) && h("span", { class: "opt" }, "optional")), photoWell(av)),
+      can("avatars") ? avatarPicker(form, build) : h("div", { class: "avatar-pick" }, h("div", { class: "av-lbl" }, h("span", {}, "People")), reason("avatars")), // after the photo, as on Video
       can("lora") && loraPicker(!!form.avatars?.length),
       h("div", { class: "field clip" },
         !edit && row("Shape", shapes.length > 6, seg("Shape", shapes.map((r) => [r, r, null, r === "Original" ? "The photo's own shape" : null]), form.ratio, (r) => {
@@ -398,6 +398,7 @@ export function imageView() {
       if (p.edit_image) setTimeout(() => controls.querySelector("textarea")?.focus()); // once on screen: type what to change
     },
     look: {
+      stripEmpty: "Your pictures will line up here.",
       empty: () => { // no image model: the stage says so instead of "press Generate"
         if (ready()) return null;
         const mdl = state.models.find((x) => x.id === "qwen-image-2.1") || state.models.find((x) => x.kind === "image");

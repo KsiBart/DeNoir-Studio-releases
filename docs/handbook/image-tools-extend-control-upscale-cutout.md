@@ -1,4 +1,4 @@
-# Image tools: Extend, Pose and Depth, Upscale, Remove background
+# Image tools: Extend, Edit area, Pose and Depth, Upscale, Remove background
 
 > Applies to DeNoir-Studio at 221048e (origin/main), checked 2026-12-25. If the code disagrees with this page, the code wins and the page needs fixing.
 
@@ -13,11 +13,12 @@
 
 ## How it works
 
-All four are ordinary queue jobs on an uploaded file. A result is first copied to uploads with `POST /api/jobs/{id}/use`, then submitted as `params.image` (`upscale` and `removeBg` in `atelier/ui/js/views/studio.js`, `start` in `extend.js`). Checks run in `server._create_job`; the queue waits for memory in `jobs.Queue._engine_run`.
+All five are ordinary queue jobs on an uploaded file. A result is first copied to uploads with `POST /api/jobs/{id}/use`, then submitted as `params.image` (`upscale` and `removeBg` in `atelier/ui/js/views/studio.js`, `start` in `extend.js`). Checks run in `server._create_job`; the queue waits for memory in `jobs.Queue._engine_run`.
 
 | Tool | Job | Engine | Model |
 |---|---|---|---|
 | Extend | `image` + `params.extend` | `mlx_image` | a Qwen-Image model with feature `extend` |
+| Edit area | `image` + `params.area` | `mlx_image` + `area.py` | features `area` (changes) and `area_remove` (removals without a name) |
 | Pose / Depth | `image` + `control`, `control_image` | `mlx_image` + `control.py` | `z-image-turbo` + add-on `z-image-turbo-control` |
 | Upscale | `upscale` + `scale` 2 or 4 | `mlx_upscale` | `seedvr2-7b` (MLX) |
 | Remove background | `remove_background` | `birefnet` | `birefnet` (PyTorch, MPS) |
@@ -40,6 +41,17 @@ upload -> outpaint.canvas(w, h, shape)  full-size canvas, original centred
 - **Why up to three seeds (`outpaint.TRIES`).** The edit model often keeps the white border, mostly on a plain studio backdrop. Try 1 runs at the job's guidance (default 1: unguided). Tries 2 and 3 change the seed and, when that guidance is <= 1 and the model is not in `NO_CFG` (Turbo), add `RETRY_GUIDANCE` 4.0 and `RETRY_NEGATIVE` (about twice the time).
 - **What `check` rejects** (at `CHECK_SIZE` 512 px): more near-white pixels in the new area than in the original (`WHITE`), more textureless blocks (`FLAT`), a strip that correlates with any window of the original or its mirror (`COPY`), a colour step across the seam larger than inside the picture (`BREAK`, catches off-white borders), and more faces than the original had. The face rule needs FaceFusion (`mlx_image._faces` calls `avatars.embed`) and an original with faces.
 - One result per job (`count` is ignored). `seed`, `extend_tries`, `extend_note`, `width`, `height` are written to the job. Cancel works at each step and between tries. `source_prompt` is stored for the caption only.
+
+### Edit area
+
+`mlx_image.Engine._area` → per area `_paint`; the geometry is `area.py`. How it works: `docs/ARCHITECTURE.md`, Edit area. Keep these:
+
+- **Working sizes are multiples of 32** (`area.STEP`): Qwen refuses others, klein takes both. Check: `tests/test_area.py`.
+- **A mask PNG from a browser canvas has an alpha channel that is opaque everywhere.** `area.marked` reads alpha only when something is see-through; reading it always marked the whole picture (2026-12-31).
+- **`_Pin` is registered before `_Progress` and removed after each try**; it writes into the latents array mflux hands to callbacks. Recheck on an mflux upgrade, with one klein change on a real picture.
+- **The outside comes from the upload, never from the model.** Keep `composite`.
+- **Background** is `birefnet.behind`: the inverted subject mask with 1.2 % of the picture's longer side of the subject's edge in it, so the model redraws loose hair against the new background. Compared 2026-12-31 on curly hair: with the exact outline the strands keep a rim of the old light; with 3 % the hair's outline changes.
+- The Object tool's click runs on its own engine thread on the CPU and unloads nothing. Under a score of 0.6 it takes the largest outline that is not most of the picture (the plant, not the leaf).
 
 ### Pose and depth
 
@@ -154,7 +166,7 @@ Keep it this way: use the 2601 weights (scaling the depth map or lowering streng
 
 Done when: `uv run pytest tests/test_remove_bg.py` passes and a real Remove background job on a hair-edged photo loads and looks right.
 
-### 5. Upgrade `mflux` (pinned `==0.24.0` in `pyproject.toml`)
+### 5. Upgrade `mflux` (pinned `==0.25.0` in `pyproject.toml`)
 
 The order of work, the baseline, the pin and the matrix of real runs are in [image engine, Recipe 4](./image-engine-and-loras.md#recipes). This recipe is its part for the tools.
 

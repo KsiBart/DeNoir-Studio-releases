@@ -316,7 +316,7 @@ def low_memory_refusal(model, params: dict) -> str | None:
 
     if not params.get("loras") or not image_models.pipe(model.id).qwen:
         return None
-    edit = params.get("edit_image") or params.get("extend")
+    edit = params.get("edit_image") or params.get("extend") or params.get("area")
     try:
         mp = 0 if edit else float(params.get("width", 1024)) * float(params.get("height", 1024)) / 1e6
     except (TypeError, ValueError):

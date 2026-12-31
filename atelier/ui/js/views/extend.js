@@ -8,7 +8,7 @@
 
 import { api, jobsOf, state } from "../store.js";
 import { button, modelName, queueLine, rovingFocus } from "../kit.js";
-import { h, mediaUrl, toast } from "../ui.js";
+import { h, mediaUrl, toast, wholeUrl } from "../ui.js";
 
 const FRAMES = [["21:9", 21 / 9], ["16:9", 16 / 9], ["4:3", 4 / 3], ["1:1", 1], ["3:4", 3 / 4], ["9:16", 9 / 16], ["margin", null]];
 const MARGIN = 0.125; // outpaint.MARGIN: each side grows by an eighth
@@ -76,7 +76,7 @@ export function extendButton(job, index = 0) {
     const [cw, ch, x, y] = f;
     overlay = h("div", { class: "extend-preview", "aria-hidden": "true" },
       h("div", { class: "frame", style: `aspect-ratio:${cw}/${ch}; width:min(100cqw, calc(100cqh * ${cw / ch}))` },
-        h("img", { src: mediaUrl(job.outputs[index]), alt: "", style: `left:${(x / cw) * 100}%; top:${(y / ch) * 100}%; width:${(size[0] / cw) * 100}%` }),
+        h("img", { src: wholeUrl(mediaUrl(job.outputs[index])), alt: "", style: `left:${(x / cw) * 100}%; top:${(y / ch) * 100}%; width:${(size[0] / cw) * 100}%` }),
         h("span", { class: "badge" }, `${shape === "margin" ? "All sides" : shape} preview · ${cw}×${ch}`)));
     document.body.append(overlay);
     place();
@@ -134,7 +134,7 @@ export function extendButton(job, index = 0) {
     pop.remove();
     overlay?.remove();
     overlay = null;
-    if (bar) { bar.classList.remove("extending"); bar = null; }
+    if (bar) { bar.classList.remove("extending"); bar.dispatchEvent(new Event("undocked", { bubbles: true })); bar = null; }
     if (composer) { composer.inert = false; composer.classList.remove("dimmed"); composer = null; }
     anchor.setAttribute("aria-expanded", "false");
     document.removeEventListener("pointerdown", outside, true);
@@ -165,7 +165,7 @@ export function extendButton(job, index = 0) {
     if (!size) {
       render();
       place();
-      size = await new Promise((ok) => { const i = new Image(); i.onload = () => ok([i.naturalWidth, i.naturalHeight]); i.onerror = () => ok(null); i.src = mediaUrl(job.outputs[index]); });
+      size = await new Promise((ok) => { const i = new Image(); i.onload = () => ok([i.naturalWidth, i.naturalHeight]); i.onerror = () => ok(null); i.src = wholeUrl(mediaUrl(job.outputs[index])); });
       shape ??= size && FRAMES.map(([s]) => s).find((s) => frameOf(size[0], size[1], s));
     }
     if (pop.hidden) return;

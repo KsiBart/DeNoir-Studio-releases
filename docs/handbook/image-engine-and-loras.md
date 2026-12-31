@@ -9,7 +9,7 @@
 - A picture is wrong without any error: strength reversed, LoRA ignored or wrong, washed-out quantized output, noisy preview.
 - You change LoRA listing, detection, limits or loading.
 - Memory stays at tens of GB after a job or a Cancel, or a model reloads when it should not (or does not when it should).
-- You upgrade `mflux` (pinned `mflux==0.24.0` in `pyproject.toml`).
+- You upgrade `mflux` (pinned `mflux==0.25.0` in `pyproject.toml`).
 
 Extend, Pose and Depth, Upscale and Remove background belong to [image-tools-extend-control-upscale-cutout](./image-tools-extend-control-upscale-cutout.md).
 
@@ -169,15 +169,15 @@ Refit when the Qwen-Image model or its VAE changes, or when an mflux upgrade cha
 
 Done when: `atelier/engines/qwen_preview.npz` is rewritten, `uv run pytest tests/test_api.py -k preview` passes, and a real Qwen job shows a recognisable picture early and a near-final one late.
 
-### 4. Upgrade mflux from 0.24.0
+### 4. Upgrade mflux from 0.25.0
 
 This is the whole procedure, for image models and for the tools (Extend, Pose and Depth, Upscale). Most unit tests fake mflux's pipeline classes, so most breakage passes them: a green suite is not enough.
 
 **A. Find out what changes** (nothing in the repository changes yet)
 
-1. Newest version: `curl -s https://pypi.org/pypi/mflux/json | python3 -c "import json, sys; print(json.load(sys.stdin)['info']['version'])"`. Release notes: `https://github.com/filipstrand/mflux/releases`. `docs/MODELS_RESEARCH.md` ("Upgrade to mflux 0.25.0?") records the known risk of 0.25.0: pre-quantized repos are used by default and `--quantize` changed, which may change what `_quantize` and `engines/stream.py` see (unverified there).
+1. Newest version: `curl -s https://pypi.org/pypi/mflux/json | python3 -c "import json, sys; print(json.load(sys.stdin)['info']['version'])"`. Release notes: `https://github.com/filipstrand/mflux/releases`. Since 0.25.0 mflux can load a ready-made quantized copy from `mflux-community` instead of the weights the app installed. It does so only for a model with `mflux_repo_stem` in `model_config.py`, no `model_path`, and `quantize` set: Qwen-Image 2.1, Turbo and SeedVR2 have no stem, and the others get a `model_path` (checked 2026-12-31). Look for a stem on those three at the next upgrade.
 2. Get the new source without touching `.venv`: `uv pip install --target /tmp/mflux-new --no-deps "mflux==<new>"`, then `diff -ru .venv/lib/python3.13/site-packages/mflux /tmp/mflux-new/mflux`. (`uv pip` has no `index` or `download` command. Not run for this page.)
-3. List every use: `git grep -nE "mflux" -- atelier scripts tests pyproject.toml`, and `git grep -ln "0\.24\.0" -- . ":!uv.lock"` for version notes. Compare each item in the checklist below with the diff.
+3. List every use: `git grep -nE "mflux" -- atelier scripts tests pyproject.toml`, and `git grep -ln "0\.25\.0" -- . ":!uv.lock"` for version notes. Compare each item in the checklist below with the diff.
 
 **B. Take a baseline on the old pin.** Run the matrix in step E with fixed seeds and `--out <scratch>/before`. After the bump there is nothing left to compare with.
 
